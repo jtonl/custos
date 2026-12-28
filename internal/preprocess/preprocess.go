@@ -38,6 +38,7 @@ type Input struct {
 	ResolvedFilePath string          `json:"resolved_file_path,omitempty"`
 	EditPaths        []string        `json:"edit_paths,omitempty"`
 	Shell            *shell.Analysis `json:"shell,omitempty"`
+	Egress           Egress          `json:"egress"`
 	Signals          Signals         `json:"signals"`
 	Config           config.Config   `json:"config"`
 }
@@ -91,6 +92,8 @@ func Build(ctx context.Context, ev Event, cfg config.Config) Input {
 			}
 		}
 	}
+
+	in.Egress = buildEgress(ctx, ev, in.ResolvedFilePath, in.Shell, cfg.EgressGuard)
 
 	return in
 }

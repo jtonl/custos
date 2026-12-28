@@ -51,9 +51,10 @@ func ParseEvent(format Format, raw []byte) (preprocess.Event, error) {
 
 	case FormatAntigravity:
 		var payload struct {
-			HookEventName string `json:"hookEventName"`
-			CWD           string `json:"cwd"`
-			ToolCall      struct {
+			HookEventName  string   `json:"hookEventName"`
+			CWD            string   `json:"cwd"`
+			WorkspacePaths []string `json:"workspacePaths"`
+			ToolCall       struct {
 				Name string         `json:"name"`
 				Args map[string]any `json:"args"`
 			} `json:"toolCall"`
@@ -65,11 +66,15 @@ func ParseEvent(format Format, raw []byte) (preprocess.Event, error) {
 		if evName == "" {
 			evName = "PreToolUse"
 		}
+		cwd := payload.CWD
+		if cwd == "" && len(payload.WorkspacePaths) > 0 {
+			cwd = payload.WorkspacePaths[0]
+		}
 		toolName, toolInput := mapAntigravityTool(payload.ToolCall.Name, payload.ToolCall.Args)
 		return preprocess.Event{
 			HookEventName: evName,
 			ToolName:      toolName,
-			CWD:           payload.CWD,
+			CWD:           cwd,
 			ToolInput:     toolInput,
 		}, nil
 
@@ -98,15 +103,41 @@ func mapAntigravityTool(name string, args map[string]any) (string, map[string]an
 		if p, ok := firstString(args, "Path", "TargetFile", "file_path"); ok {
 			out["file_path"] = p
 		}
+		if c, ok := firstString(args, "Content", "CodeContent", "content"); ok {
+			out["content"] = c
+		}
 		return "Write", out
 	case "edit_file", "replace_file_content":
 		if p, ok := firstString(args, "Path", "TargetFile", "file_path"); ok {
 			out["file_path"] = p
 		}
+		if s, ok := firstString(args, "Target", "TargetContent", "old_string"); ok {
+			out["old_string"] = s
+		}
+		if r, ok := firstString(args, "Replacement", "ReplacementContent", "new_string"); ok {
+			out["new_string"] = r
+		}
 		return "Edit", out
 	case "multi_replace_file_content":
-		if p, ok := firstString(args, "TargetFile", "Path", "file_path"); ok {
-			out["file_path"] = p
+		target, _ := firstString(args, "TargetFile", "Path", "file_path")
+		if target != "" {
+			out["file_path"] = target
+		}
+		if chunks, ok := args["ReplacementChunks"].([]any); ok {
+			edits := make([]any, 0, len(chunks))
+			for _, ch := range chunks {
+				if m, ok := ch.(map[string]any); ok {
+					e := map[string]any{"file_path": target}
+					if s, ok := m["TargetContent"].(string); ok {
+						e["old_string"] = s
+					}
+					if r, ok := m["ReplacementContent"].(string); ok {
+						e["new_string"] = r
+					}
+					edits = append(edits, e)
+				}
+			}
+			out["edits"] = edits
 		}
 		return "MultiEdit", out
 	default:

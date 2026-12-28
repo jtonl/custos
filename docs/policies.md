@@ -21,6 +21,7 @@ Pass it via `--config config.json` or the `CUSTOS_CONFIG` environment variable. 
 - `protected_paths`: write/redirect/destructive protection for system paths (`/etc/`, `/System/`, `~/.ssh/`).
 - `policy_lockdown`: total lockdown on policy config directories (`.custos/`, `.policy/`, `.git/hooks/`).
 - `git_guard`: protected branches (`main`, `master`), `--no-verify` blocking, and transcript/credential commit prevention.
+- `egress_guard` *(disabled by default)*: set `enabled: true`, `own_owners`, and `private_patterns` to block private references from being written, committed, or posted via `gh` into external repositories. See [Cross-Repository Egress Guard](egress-guard.md) for details.
 
 ## Authoring Custom Rego Policies
 

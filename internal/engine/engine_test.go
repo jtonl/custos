@@ -226,4 +226,77 @@ deny contains d if {
 			t.Fatalf("expected CUSTOM-001 deny, got %+v", v)
 		}
 	})
+
+	t.Run("egress guard blocks private patterns in non-own repos and allows own repos", func(t *testing.T) {
+		egCfg := config.Default()
+		egCfg.EgressGuard = config.EgressGuardConfig{
+			Enabled:         true,
+			Message:         "Private reference blocked",
+			OwnOwners:       []string{"acme"},
+			PrivatePatterns: []string{"internal-notes/", "private-runbook-"},
+		}
+		evalEg := func(ev preprocess.Event, mutate func(*preprocess.Input)) Verdict {
+			in := preprocess.Build(ctx, ev, egCfg)
+			if mutate != nil {
+				mutate(&in)
+			}
+			v, err := eng.Evaluate(ctx, in)
+			if err != nil {
+				t.Fatalf("Evaluate: %v", err)
+			}
+			return v
+		}
+
+		// Blocked: Write into foreign repo containing private pattern.
+		vForeign := evalEg(preprocess.Event{
+			HookEventName: "PreToolUse",
+			ToolName:      "Write",
+			CWD:           "/work/other",
+			ToolInput:     map[string]any{"file_path": "/work/other/notes.md", "content": "See internal-notes/foo.md"},
+		}, func(in *preprocess.Input) {
+			in.Egress.FileInGitRepo = true
+			in.Egress.FileRepoOwner = "otherorg"
+			in.Egress.FileIsOwnRepo = false
+		})
+		if vForeign.Action != "deny" || vForeign.Decisions[0].RuleID != "CUSTOS-EGRESS-001" {
+			t.Fatalf("expected CUSTOS-EGRESS-001 deny on foreign Write, got %+v", vForeign)
+		}
+
+		// Allowed: same Write in own repo.
+		vOwn := evalEg(preprocess.Event{
+			HookEventName: "PreToolUse",
+			ToolName:      "Write",
+			CWD:           "/work/acme",
+			ToolInput:     map[string]any{"file_path": "/work/acme/notes.md", "content": "See internal-notes/foo.md"},
+		}, func(in *preprocess.Input) {
+			in.Egress.FileInGitRepo = true
+			in.Egress.FileRepoOwner = "acme"
+			in.Egress.FileIsOwnRepo = true
+		})
+		if vOwn.Action != "allow" {
+			t.Fatalf("expected allow on own repo Write, got %+v", vOwn)
+		}
+
+		// Blocked: gh pr create targeting foreign repo with private pattern in body.
+		vGH := evalEg(preprocess.Event{
+			HookEventName: "PreToolUse",
+			ToolName:      "Bash",
+			CWD:           "/tmp",
+			ToolInput:     map[string]any{"command": `gh pr create --repo otherorg/app --title "Fix" --body "Ref private-runbook-01.md"`},
+		}, nil)
+		if vGH.Action != "deny" || vGH.Decisions[0].RuleID != "CUSTOS-EGRESS-001" {
+			t.Fatalf("expected CUSTOS-EGRESS-001 deny on foreign gh pr create, got %+v", vGH)
+		}
+
+		// Allowed: gh pr create targeting own repo.
+		vGHOwn := evalEg(preprocess.Event{
+			HookEventName: "PreToolUse",
+			ToolName:      "Bash",
+			CWD:           "/tmp",
+			ToolInput:     map[string]any{"command": `gh pr create --repo acme/docs --title "Fix" --body "Ref private-runbook-01.md"`},
+		}, nil)
+		if vGHOwn.Action != "allow" {
+			t.Fatalf("expected allow on own repo gh pr create, got %+v", vGHOwn)
+		}
+	})
 }
