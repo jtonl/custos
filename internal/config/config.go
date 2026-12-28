@@ -1,0 +1,179 @@
+// Package config defines the data-driven policy configuration for custos.
+package config
+
+import (
+	"encoding/json"
+	"fmt"
+	"os"
+)
+
+// Config governs all built-in custos policies.
+type Config struct {
+	CredentialGuard CredentialGuardConfig `json:"credential_guard"`
+	ProtectedPaths  ProtectedPathsConfig  `json:"protected_paths"`
+	PolicyLockdown  PolicyLockdownConfig  `json:"policy_lockdown"`
+	GitGuard        GitGuardConfig        `json:"git_guard"`
+}
+
+// CredentialGuardConfig controls credential-file lockdown and no-source rules.
+type CredentialGuardConfig struct {
+	Enabled                 bool     `json:"enabled"`
+	Action                  string   `json:"action"` // "deny" or "halt"
+	Message                 string   `json:"message"`
+	FilePatterns            []string `json:"file_patterns"`
+	DirectoryPatterns       []string `json:"directory_patterns"`
+	AllowSuffixes           []string `json:"allow_suffixes"`
+	AllowHelperCommands     []string `json:"allow_helper_commands"`
+	BlockSourceEnv          bool     `json:"block_source_env"`
+	SourceAllowPatterns     []string `json:"source_allow_patterns"`
+	SourceBlockMessage      string   `json:"source_block_message"`
+}
+
+// ProtectedPathsConfig blocks modifications to system paths while permitting reads.
+type ProtectedPathsConfig struct {
+	Enabled bool     `json:"enabled"`
+	Message string   `json:"message"`
+	Paths   []string `json:"paths"`
+}
+
+// PolicyLockdownConfig enforces total lockdown (no read, write, or shell access) on policy directories.
+type PolicyLockdownConfig struct {
+	Enabled bool     `json:"enabled"`
+	Message string   `json:"message"`
+	Paths   []string `json:"paths"`
+}
+
+// GitGuardConfig controls branch protection, hook-bypass checks, and secret/transcript commit guards.
+type GitGuardConfig struct {
+	Enabled                   bool     `json:"enabled"`
+	ProtectedBranches         []string `json:"protected_branches"`
+	ProtectedBranchMessage    string   `json:"protected_branch_message"`
+	BlockNoVerify             bool     `json:"block_no_verify"`
+	NoVerifyMessage           string   `json:"no_verify_message"`
+	BlockTranscriptCommits    bool     `json:"block_transcript_commits"`
+	TranscriptPatterns        []string `json:"transcript_patterns"`
+	TranscriptCommitMessage   string   `json:"transcript_commit_message"`
+}
+
+// Default returns the built-in default configuration.
+func Default() Config {
+	return Config{
+		CredentialGuard: CredentialGuardConfig{
+			Enabled: true,
+			Action:  "deny",
+			Message: "Access to credential or secret files is blocked by policy; use 'custos fingerprint' to compare hashes safely",
+			FilePatterns: []string{
+				".env",
+				".env.*",
+				"credentials.json",
+				"*credentials*.json",
+				"*.pem",
+				"*.key",
+				"*.p12",
+				"*.pfx",
+				"*.jks",
+				".netrc",
+				".npmrc",
+				".pypirc",
+				".pgpass",
+				"id_rsa",
+				"id_rsa.*",
+				"id_ed25519",
+				"id_ed25519.*",
+				"*.tfstate",
+				"*.tfstate.*",
+				"*.tfvars",
+				"*secret*.json",
+				"*secret*.yaml",
+				"*secret*.yml",
+				"*secret*.env",
+			},
+			DirectoryPatterns: []string{
+				"/.aws/credentials",
+				"/.config/gh/hosts.yml",
+				"/.docker/config.json",
+				"/.kube/config",
+				"/.gnupg/",
+				"/.ssh/",
+				"/.config/*/env",
+				"/etc/*/env",
+			},
+			AllowSuffixes: []string{
+				".example",
+				".sample",
+				".template",
+				".dist",
+				".pub",
+			},
+			AllowHelperCommands: []string{
+				"custos",
+			},
+			BlockSourceEnv: true,
+			SourceAllowPatterns: []string{
+				"*.sh",
+				"*.bash",
+				"*.zsh",
+				"*bashrc*",
+				"*zshrc*",
+				"*profile*",
+				"*/activate",
+				"*/nvm.sh",
+			},
+			SourceBlockMessage: "Sourcing non-script env or credential files in bash is blocked (syntax errors can print secret values); parse as text or use 'custos fingerprint'",
+		},
+		ProtectedPaths: ProtectedPathsConfig{
+			Enabled: true,
+			Message: "System path modification is blocked by policy",
+			Paths: []string{
+				"/etc/",
+				"/System/",
+				"~/.ssh/",
+			},
+		},
+		PolicyLockdown: PolicyLockdownConfig{
+			Enabled: true,
+			Message: "Policy configuration paths are locked down against agent access",
+			Paths: []string{
+				".custos/",
+				".policy/",
+				".git/hooks/",
+			},
+		},
+		GitGuard: GitGuardConfig{
+			Enabled:                true,
+			ProtectedBranches:      []string{"main", "master"},
+			ProtectedBranchMessage: "Direct commits, merges, or pushes on protected branches are not permitted — create a feature branch first",
+			BlockNoVerify:          true,
+			NoVerifyMessage:        "Skipping git hooks with --no-verify is blocked by policy",
+			BlockTranscriptCommits: true,
+			TranscriptPatterns: []string{
+				"*.jsonl",
+				"*session*.md",
+				"*-local-command-*.txt",
+			},
+			TranscriptCommitMessage: "Staging or committing credential files or raw session transcripts is blocked by policy",
+		},
+	}
+}
+
+// Load reads a JSON config file and overlays it onto Default().
+// If path is empty, Default() is returned unchanged.
+func Load(path string) (Config, error) {
+	cfg := Default()
+	if path == "" {
+		return cfg, nil
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return Config{}, fmt.Errorf("read config %q: %w", path, err)
+	}
+	if err := json.Unmarshal(data, &cfg); err != nil {
+		return Config{}, fmt.Errorf("parse config %q: %w", path, err)
+	}
+	return cfg, nil
+}
+
+// MarshalDefault returns pretty-printed JSON of the default configuration.
+func MarshalDefault() ([]byte, error) {
+	return json.MarshalIndent(Default(), "", "  ")
+}

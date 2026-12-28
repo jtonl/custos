@@ -1,0 +1,55 @@
+# Policy Configuration & Authoring
+
+## Configuration (`config.json`)
+
+Generate a starter configuration file with:
+
+```bash
+custos config init > config.json
+```
+
+Pass it via `--config config.json` or the `CUSTOS_CONFIG` environment variable. Any omitted fields inherit the built-in defaults.
+
+### Key sections
+
+- `credential_guard`:
+  - `file_patterns`: glob patterns matched against file basenames (`.env`, `.env.*`, `credentials.json`, `*.pem`, `*.key`, `*.tfvars`, etc.).
+  - `directory_patterns`: path fragments/globs matched against canonical full paths (`/.aws/credentials`, `/.config/*/env`, `/.ssh/`, etc.).
+  - `allow_suffixes`: safe template/public suffixes exempt from lockdown (`.example`, `.sample`, `.template`, `.dist`, `.pub`).
+  - `allow_helper_commands`: safe commands permitted to reference credential paths (defaults to `["custos"]` so `custos fingerprint` works).
+  - `block_source_env` & `source_allow_patterns`: blocks `source` / `.` on non-script files.
+- `protected_paths`: write/redirect/destructive protection for system paths (`/etc/`, `/System/`, `~/.ssh/`).
+- `policy_lockdown`: total lockdown on policy config directories (`.custos/`, `.policy/`, `.git/hooks/`).
+- `git_guard`: protected branches (`main`, `master`), `--no-verify` blocking, and transcript/credential commit prevention.
+
+## Authoring Custom Rego Policies
+
+Place custom `.rego` files in a directory and pass `--policy-dir <dir>` (or `CUSTOS_POLICY_DIR`). Any package under `custos.policies.<name>` is automatically aggregated by `data.custos.system.evaluate`.
+
+Example custom policy:
+
+```rego
+package custos.policies.no_terraform_apply
+
+import rego.v1
+
+deny contains decision if {
+	input.hook_event_name == "PreToolUse"
+	input.tool_name == "Bash"
+	some cmd in input.shell.commands
+	cmd.base_name == "terraform"
+	some arg in cmd.non_prose_args
+	arg == "apply"
+	decision := {
+		"rule_id": "CUSTOM-TF-001",
+		"severity": "HIGH",
+		"reason": "Local terraform apply is blocked; use CI",
+	}
+}
+```
+
+Validate all built-in and custom policies in CI with:
+
+```bash
+custos check --config config.json --policy-dir ./policies
+```

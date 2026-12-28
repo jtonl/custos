@@ -1,2 +1,101 @@
 # custos
-Fail-closed PreToolUse policy gate for AI coding agents
+
+`custos` is a single-binary, fail-closed `PreToolUse` policy gate for AI coding agents.
+
+It parses shell commands into a real Bash AST (`mvdan.cc/sh/v3/syntax`), canonicalizes file paths against symlinks, and evaluates embedded [Open Policy Agent (OPA)](https://www.openpolicyagent.org/) Rego policies in-process — with zero runtime dependencies.
+
+## Why custos
+
+Prose rules in system prompts lose to task momentum. Regex-based hook scripts misread commit messages, redirects, and chained commands. External interpreter wrappers add startup latency and fail open when a runtime is missing or misconfigured.
+
+`custos` combines:
+
+- **Real Bash AST analysis:** Distinguishes command arguments from commit-message prose, redirects, `cd` chains, `source`/`.` targets, symlink operations, and nested `$(...)` substitutions.
+- **In-process OPA evaluation:** Evaluates Rego v1 policies inside the same static Go binary — no `opa` CLI or Python interpreter required on `PATH`.
+- **Fail-closed contract:** Any parse error, missing config, or policy compilation failure denies `PreToolUse` (exit code `2`) unless `CUSTOS_FAIL_OPEN=1` is explicitly set.
+- **Safe credential inspection (`custos fingerprint`):** Compares `.env`, JSON, or INI credential files by key name and SHA-256 prefix without ever printing secret values or executing files in a shell.
+
+## Installation
+
+```bash
+go install github.com/jtonl/custos/cmd/custos@latest
+```
+
+Or build from source:
+
+```bash
+CGO_ENABLED=0 go build -o custos ./cmd/custos
+```
+
+## Built-in Policies
+
+All built-in policies are data-driven via JSON configuration (`custos config init`).
+
+| Rule ID | Policy | Default Action | What it enforces |
+|---|---|---|---|
+| `CUSTOS-CRED-001` | `credential_guard` | `deny` | Blocks reading, writing, searching, or referencing credential/secret files (`.env`, `credentials.json`, `*.pem`, `*.key`, `~/.aws/credentials`, `/.config/*/env`, `*.tfvars`, etc.) across all tools, while allowing `*.example`/`*.sample`/`*.pub` and `custos fingerprint`. |
+| `CUSTOS-CRED-002` | `credential_guard` | `deny` | Blocks `source` / `.` in Bash on non-script env or credential files so shell syntax errors cannot echo secret values. |
+| `CUSTOS-PATH-001` | `protected_paths` | `halt` | Blocks modifications, output redirects, and destructive ancestor operations (`rm -rf`) targeting system paths (`/etc/`, `/System/`, `~/.ssh/`), while allowing safe reads. |
+| `CUSTOS-LOCK-001` | `policy_lockdown` | `halt` | Total lockdown (no read, write, or shell access) on policy directories (`.custos/`, `.policy/`, `.git/hooks/`). |
+| `CUSTOS-GIT-001` | `git_guard` | `halt` | Blocks direct `git commit`, `git merge`, and `git push` on protected branches (`main`, `master`) and explicit refspec pushes to protected branches. |
+| `CUSTOS-GIT-002` | `git_guard` | `deny` | Blocks `--no-verify` (and `-n` on `git commit`) from parsed git argv, never false-flagging commit message text. |
+| `CUSTOS-GIT-003` | `git_guard` | `deny` | Blocks `git add` / `git commit` targeting credential files or raw session transcripts (`*.jsonl`, `*session*.md`). |
+
+## Usage
+
+### Claude Code hook
+
+Add to `.claude/settings.json`:
+
+```json
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "custos eval --format claude"
+          }
+        ]
+      }
+    ]
+  }
+}
+```
+
+### Antigravity hook
+
+Configure `custos eval --format antigravity` as the `PreToolUse` command hook.
+
+### Generic / CI evaluation
+
+```bash
+echo '{"hook_event_name":"PreToolUse","tool_name":"Read","cwd":"/app","tool_input":{"file_path":"/app/.env"}}' \
+  | custos eval --format generic
+```
+
+### Safe credential comparison
+
+```bash
+custos fingerprint /path/to/service.env /path/to/credentials.json
+```
+
+Outputs only key names, value lengths, and 12-character SHA-256 prefixes — never raw values or raw source lines.
+
+### Validate configuration and custom policies
+
+```bash
+custos config init > .custos/config.json
+custos check --config .custos/config.json --policy-dir .custos/policies
+```
+
+## Documentation
+
+- [Architecture](docs/architecture.md)
+- [Policy Configuration & Authoring](docs/policies.md)
+
+## License
+
+Apache License 2.0. See [LICENSE](LICENSE).
