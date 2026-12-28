@@ -96,6 +96,7 @@ custos check --config .custos/config.json --policy-dir .custos/policies
 
 - [Architecture](docs/architecture.md)
 - [Policy Configuration & Authoring](docs/policies.md)
+- [Cross-Repository Egress Guard](docs/egress-guard.md)
 
 ## License
 
