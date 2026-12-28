@@ -54,7 +54,7 @@ func printUsage(w io.Writer) {
 	fmt.Fprint(w, `custos — fail-closed PreToolUse policy gate for AI coding agents
 
 Usage:
-  custos eval [--format claude|antigravity|generic] [--config path] [--policy-dir path]
+  custos eval [--format claude|codex|antigravity|generic] [--config path] [--policy-dir path]
   custos check [--config path] [--policy-dir path]
   custos fingerprint [--json] <file> [file...]
   custos config init
@@ -65,7 +65,7 @@ Usage:
 func runEval(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("eval", flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	formatFlag := fs.String("format", "claude", "hook protocol format: claude, antigravity, or generic")
+	formatFlag := fs.String("format", "claude", "hook protocol format: claude, codex, antigravity, or generic")
 	configPath := fs.String("config", os.Getenv("CUSTOS_CONFIG"), "path to JSON policy config")
 	policyDir := fs.String("policy-dir", os.Getenv("CUSTOS_POLICY_DIR"), "optional directory of extra .rego policies")
 	if err := fs.Parse(args); err != nil {

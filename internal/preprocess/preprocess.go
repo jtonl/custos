@@ -16,17 +16,25 @@ import (
 
 // Event is the harness-independent representation of a tool hook invocation.
 type Event struct {
-	HookEventName string         `json:"hook_event_name"`
-	ToolName      string         `json:"tool_name"`
-	CWD           string         `json:"cwd"`
-	ToolInput     map[string]any `json:"tool_input"`
+	HookEventName  string         `json:"hook_event_name"`
+	ToolName       string         `json:"tool_name"`
+	CWD            string         `json:"cwd"`
+	SessionID      string         `json:"session_id,omitempty"`
+	TranscriptPath string         `json:"transcript_path,omitempty"`
+	ToolInput      map[string]any `json:"tool_input"`
 }
 
-// Signals holds runtime context gathered during preprocessing (e.g., current git branch).
+// Signals holds runtime context gathered during preprocessing (e.g., current git branch, transcript metrics).
 type Signals struct {
-	CurrentBranch string `json:"current_branch,omitempty"`
-	GitRepoRoot   string `json:"git_repo_root,omitempty"`
-	HomeDir       string `json:"home_dir,omitempty"`
+	CurrentBranch      string `json:"current_branch,omitempty"`
+	GitRepoRoot        string `json:"git_repo_root,omitempty"`
+	HomeDir            string `json:"home_dir,omitempty"`
+	ContextTokens      int    `json:"context_tokens,omitempty"`
+	ModelContextWindow int    `json:"model_context_window,omitempty"`
+	RateLimit5hPct     int    `json:"rate_limit_5h_pct,omitempty"`
+	TurnToolCalls      int    `json:"turn_tool_calls,omitempty"`
+	PollStreak         int    `json:"poll_streak,omitempty"`
+	IsPollingCall      bool   `json:"is_polling_call,omitempty"`
 }
 
 // Input is the complete document passed to OPA as `input`.
@@ -94,6 +102,19 @@ func Build(ctx context.Context, ev Event, cfg config.Config) Input {
 	}
 
 	in.Egress = buildEgress(ctx, ev, in.ResolvedFilePath, in.Shell, cfg.EgressGuard)
+
+	// Populate context/quota/polling signals from transcript_path when available.
+	tm := readTranscriptMetrics(ev.TranscriptPath)
+	in.Signals.ContextTokens = tm.ContextTokens
+	in.Signals.ModelContextWindow = tm.ModelContextWindow
+	in.Signals.RateLimit5hPct = tm.RateLimit5hPct
+	in.Signals.TurnToolCalls = tm.TurnToolCalls
+	in.Signals.IsPollingCall = isCurrentCallPolling(ev, in.Shell)
+	if in.Signals.IsPollingCall {
+		in.Signals.PollStreak = tm.PriorPollStreak + 1
+	} else {
+		in.Signals.PollStreak = 0
+	}
 
 	return in
 }
