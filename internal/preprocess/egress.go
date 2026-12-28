@@ -12,16 +12,29 @@ import (
 	"github.com/jtonl/custos/internal/shell"
 )
 
-// Egress holds repository-ownership and outgoing-payload context for egress_guard.
-type Egress struct {
-	FileInGitRepo     bool   `json:"file_in_git_repo,omitempty"`
-	FileRepoOwner     string `json:"file_repo_owner,omitempty"`
-	FileIsOwnRepo     bool   `json:"file_is_own_repo,omitempty"`
-	Kind              string `json:"kind,omitempty"` // "commit" or "gh_body"
+// EgressTarget represents a single outgoing git commit or gh publish command in a Bash invocation.
+type EgressTarget struct {
+	Kind              string `json:"kind"` // "commit" or "gh_body"
 	TargetRepoOwner   string `json:"target_repo_owner,omitempty"`
+	TargetRepoFull    string `json:"target_repo_full,omitempty"`
 	TargetIsOwnRepo   bool   `json:"target_is_own_repo,omitempty"`
 	Payload           string `json:"payload,omitempty"`
 	StagedDiffPayload string `json:"staged_diff_payload,omitempty"`
+}
+
+// Egress holds repository-ownership and outgoing-payload context for egress_guard.
+type Egress struct {
+	FileInGitRepo     bool           `json:"file_in_git_repo,omitempty"`
+	FileRepoOwner     string         `json:"file_repo_owner,omitempty"`
+	FileRepoFull      string         `json:"file_repo_full,omitempty"`
+	FileIsOwnRepo     bool           `json:"file_is_own_repo,omitempty"`
+	Kind              string         `json:"kind,omitempty"` // first target kind (compat)
+	TargetRepoOwner   string         `json:"target_repo_owner,omitempty"`
+	TargetRepoFull    string         `json:"target_repo_full,omitempty"`
+	TargetIsOwnRepo   bool           `json:"target_is_own_repo,omitempty"`
+	Payload           string         `json:"payload,omitempty"`
+	StagedDiffPayload string         `json:"staged_diff_payload,omitempty"`
+	Targets           []EgressTarget `json:"targets,omitempty"`
 }
 
 func buildEgress(ctx context.Context, ev Event, resolvedFile string, sh *shell.Analysis, cfg config.EgressGuardConfig) Egress {
@@ -35,14 +48,15 @@ func buildEgress(ctx context.Context, ev Event, resolvedFile string, sh *shell.A
 		dir := filepath.Dir(resolvedFile)
 		if root := gitRepoRoot(ctx, dir); root != "" {
 			e.FileInGitRepo = true
-			owner := gitOriginOwner(ctx, root)
+			owner, repoFull := gitOriginRepo(ctx, root)
 			e.FileRepoOwner = owner
-			e.FileIsOwnRepo = isOwnOwner(owner, cfg.OwnOwners)
+			e.FileRepoFull = repoFull
+			e.FileIsOwnRepo = isOwnPrivateRepo(owner, repoFull, cfg)
 		}
 		return e
 	}
 
-	// Layer 2 & 3: Bash git commit and gh PR/issue commands.
+	// Layer 2 & 3: inspect ALL git commit and gh PR/issue/release commands in the shell line.
 	if ev.ToolName != "Bash" || sh == nil {
 		return e
 	}
@@ -52,29 +66,69 @@ func buildEgress(ctx context.Context, ev Event, resolvedFile string, sh *shell.A
 			if dir == "" {
 				dir = cmd.CWD
 			}
-			owner := gitOriginOwner(ctx, dir)
-			e.Kind = "commit"
-			e.TargetRepoOwner = owner
-			e.TargetIsOwnRepo = isOwnOwner(owner, cfg.OwnOwners)
-			e.Payload = extractFlagValues(cmd.Args, "-m", "--message")
-			if !e.TargetIsOwnRepo {
-				e.StagedDiffPayload = gitStagedDiff(ctx, dir)
+			owner, repoFull := gitOriginRepo(ctx, dir)
+			isOwn := isOwnPrivateRepo(owner, repoFull, cfg)
+			t := EgressTarget{
+				Kind:            "commit",
+				TargetRepoOwner: owner,
+				TargetRepoFull:  repoFull,
+				TargetIsOwnRepo: isOwn,
+				Payload:         extractFlagValues(cmd.Args, "-m", "--message"),
 			}
-			return e
+			if !isOwn {
+				t.StagedDiffPayload = gitStagedDiff(ctx, dir)
+			}
+			e.Targets = append(e.Targets, t)
+			continue
 		}
 		if cmd.BaseName == "gh" && isGHPublishCmd(cmd.Args) {
-			owner := extractGHRepoOwner(cmd.Args)
+			owner, repoFull := extractGHRepo(cmd.Args)
 			if owner == "" {
-				owner = gitOriginOwner(ctx, cmd.CWD)
+				owner, repoFull = gitOriginRepo(ctx, cmd.CWD)
 			}
-			e.Kind = "gh_body"
-			e.TargetRepoOwner = owner
-			e.TargetIsOwnRepo = isOwnOwner(owner, cfg.OwnOwners)
-			e.Payload = extractFlagValues(cmd.Args, "-b", "--body", "-t", "--title", "-m", "--notes")
-			return e
+			isOwn := isOwnPrivateRepo(owner, repoFull, cfg)
+			t := EgressTarget{
+				Kind:            "gh_body",
+				TargetRepoOwner: owner,
+				TargetRepoFull:  repoFull,
+				TargetIsOwnRepo: isOwn,
+				Payload:         extractFlagValues(cmd.Args, "-b", "--body", "-t", "--title", "-m", "--notes"),
+			}
+			e.Targets = append(e.Targets, t)
 		}
 	}
+
+	// Populate legacy top-level fields from the first target for backwards compatibility.
+	if len(e.Targets) > 0 {
+		first := e.Targets[0]
+		e.Kind = first.Kind
+		e.TargetRepoOwner = first.TargetRepoOwner
+		e.TargetRepoFull = first.TargetRepoFull
+		e.TargetIsOwnRepo = first.TargetIsOwnRepo
+		e.Payload = first.Payload
+		e.StagedDiffPayload = first.StagedDiffPayload
+	}
 	return e
+}
+
+func isOwnPrivateRepo(owner, repoFull string, cfg config.EgressGuardConfig) bool {
+	if isPublicRepo(repoFull, cfg.PublicRepos) {
+		return false
+	}
+	return isOwnOwner(owner, cfg.OwnOwners)
+}
+
+func isPublicRepo(repoFull string, publicRepos []string) bool {
+	if repoFull == "" || len(publicRepos) == 0 {
+		return false
+	}
+	low := strings.ToLower(strings.TrimSpace(repoFull))
+	for _, r := range publicRepos {
+		if strings.ToLower(strings.TrimSpace(r)) == low {
+			return true
+		}
+	}
+	return false
 }
 
 func isOwnOwner(owner string, ownOwners []string) bool {
@@ -101,18 +155,20 @@ func isGHPublishCmd(args []string) bool {
 	return slices.Contains([]string{"create", "comment", "edit", "review"}, verb)
 }
 
-func extractGHRepoOwner(args []string) string {
+func extractGHRepo(args []string) (string, string) {
 	val := extractFlagValues(args, "-R", "--repo")
 	if val == "" {
-		return ""
+		return "", ""
 	}
-	// Take first repo flag value, strip optional host prefix (github.com/owner/repo -> owner).
-	first := strings.Fields(val)[0]
+	// Take first repo flag value, strip optional host prefix (github.com/owner/repo -> owner/repo).
+	first := strings.TrimSuffix(strings.Fields(val)[0], ".git")
 	parts := strings.Split(strings.Trim(first, "/"), "/")
 	if len(parts) >= 2 {
-		return parts[len(parts)-2]
+		owner := parts[len(parts)-2]
+		repo := parts[len(parts)-1]
+		return owner, owner + "/" + repo
 	}
-	return ""
+	return "", ""
 }
 
 func extractFlagValues(args []string, flags ...string) string {
@@ -138,46 +194,57 @@ func extractFlagValues(args []string, flags ...string) string {
 	return strings.Join(vals, "\n")
 }
 
-func gitOriginOwner(ctx context.Context, dir string) string {
+func gitOriginRepo(ctx context.Context, dir string) (string, string) {
 	if dir == "" {
-		return ""
+		return "", ""
 	}
 	cctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
 	out, err := exec.CommandContext(cctx, "git", "-C", dir, "remote", "get-url", "origin").Output()
 	if err != nil {
-		return ""
+		return "", ""
 	}
-	return ParseRemoteOwner(strings.TrimSpace(string(out)))
+	return ParseRemoteRepo(strings.TrimSpace(string(out)))
 }
 
 // ParseRemoteOwner extracts the repository owner/organization from an SSH or HTTPS git remote URL.
 func ParseRemoteOwner(remoteURL string) string {
+	owner, _ := ParseRemoteRepo(remoteURL)
+	return owner
+}
+
+// ParseRemoteRepo extracts the owner and "owner/repo" identifier from an SSH or HTTPS git remote URL.
+func ParseRemoteRepo(remoteURL string) (string, string) {
 	u := strings.TrimSpace(remoteURL)
 	u = strings.TrimSuffix(u, ".git")
 	if u == "" {
-		return ""
+		return "", ""
 	}
+	var pathPart string
 	// SCP-style SSH: git@github.com:owner/repo
 	if !strings.Contains(u, "://") {
-		if _, pathPart, ok := strings.Cut(u, ":"); ok {
-			parts := strings.Split(strings.Trim(pathPart, "/"), "/")
-			if len(parts) >= 2 {
-				return parts[len(parts)-2]
-			}
+		if _, p, ok := strings.Cut(u, ":"); ok {
+			pathPart = p
+		} else {
+			return "", ""
 		}
-		return ""
-	}
-	// URL-style: https://github.com/owner/repo or ssh://git@github.com/owner/repo
-	if _, rest, ok := strings.Cut(u, "://"); ok {
-		if _, pathPart, ok := strings.Cut(rest, "/"); ok {
-			parts := strings.Split(strings.Trim(pathPart, "/"), "/")
-			if len(parts) >= 2 {
-				return parts[len(parts)-2]
+	} else {
+		// URL-style: https://github.com/owner/repo or ssh://git@github.com/owner/repo
+		if _, rest, ok := strings.Cut(u, "://"); ok {
+			if _, p, ok := strings.Cut(rest, "/"); ok {
+				pathPart = p
+			} else {
+				return "", ""
 			}
 		}
 	}
-	return ""
+	parts := strings.Split(strings.Trim(pathPart, "/"), "/")
+	if len(parts) >= 2 {
+		owner := parts[len(parts)-2]
+		repo := parts[len(parts)-1]
+		return owner, owner + "/" + repo
+	}
+	return "", ""
 }
 
 func gitStagedDiff(ctx context.Context, dir string) string {

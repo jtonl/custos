@@ -20,6 +20,7 @@ type Event struct {
 	ToolName       string         `json:"tool_name"`
 	CWD            string         `json:"cwd"`
 	SessionID      string         `json:"session_id,omitempty"`
+	ToolUseID      string         `json:"tool_use_id,omitempty"`
 	TranscriptPath string         `json:"transcript_path,omitempty"`
 	ToolInput      map[string]any `json:"tool_input"`
 }

@@ -8,8 +8,10 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"time"
 
 	"github.com/jtonl/custos/internal/adapter"
+	"github.com/jtonl/custos/internal/audit"
 	"github.com/jtonl/custos/internal/config"
 	"github.com/jtonl/custos/internal/engine"
 	"github.com/jtonl/custos/internal/fingerprint"
@@ -54,7 +56,7 @@ func printUsage(w io.Writer) {
 	fmt.Fprint(w, `custos — fail-closed PreToolUse policy gate for AI coding agents
 
 Usage:
-  custos eval [--format claude|codex|antigravity|generic] [--config path] [--policy-dir path]
+  custos eval [--format claude|codex|antigravity|copilot|generic] [--config path] [--policy-dir path] [--audit-log path] [--audit-mode blocks|all]
   custos check [--config path] [--policy-dir path]
   custos fingerprint [--json] <file> [file...]
   custos config init
@@ -63,45 +65,81 @@ Usage:
 }
 
 func runEval(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
+	start := time.Now()
 	fs := flag.NewFlagSet("eval", flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	formatFlag := fs.String("format", "claude", "hook protocol format: claude, codex, antigravity, or generic")
+	formatFlag := fs.String("format", "claude", "hook protocol format: claude, codex, antigravity, copilot, or generic")
 	configPath := fs.String("config", os.Getenv("CUSTOS_CONFIG"), "path to JSON policy config")
 	policyDir := fs.String("policy-dir", os.Getenv("CUSTOS_POLICY_DIR"), "optional directory of extra .rego policies")
+	auditLogPath := fs.String("audit-log", os.Getenv("CUSTOS_AUDIT_LOG"), "optional JSONL audit log path (enables audit logging)")
+	auditMode := fs.String("audit-mode", os.Getenv("CUSTOS_AUDIT_MODE"), "audit log mode: blocks or all")
+
+	auditCfgFromFlags := func(base config.AuditLogConfig) config.AuditLogConfig {
+		if *auditLogPath != "" {
+			base.Enabled = true
+			base.Path = *auditLogPath
+		}
+		if *auditMode != "" {
+			base.Mode = *auditMode
+		}
+		return base
+	}
+
+	logErr := func(acfg config.AuditLogConfig, format, eventName string, err error) {
+		failOpen := os.Getenv("CUSTOS_FAIL_OPEN") == "1"
+		entry := audit.BuildErrorEntry(format, eventName, failOpen, err, time.Since(start))
+		if werr := audit.Write(acfg, entry); werr != nil {
+			fmt.Fprintf(stderr, "custos: audit log warning: %v\n", werr)
+		}
+	}
+
 	if err := fs.Parse(args); err != nil {
+		logErr(auditCfgFromFlags(config.Default().AuditLog), *formatFlag, "PreToolUse", err)
 		return failClosed(stderr, "PreToolUse", err)
 	}
 
 	format, err := adapter.ParseFormat(*formatFlag)
 	if err != nil {
+		logErr(auditCfgFromFlags(config.Default().AuditLog), *formatFlag, "PreToolUse", err)
 		return failClosed(stderr, "PreToolUse", err)
 	}
 
 	raw, err := io.ReadAll(stdin)
 	if err != nil {
+		logErr(auditCfgFromFlags(config.Default().AuditLog), string(format), "PreToolUse", err)
 		return failClosed(stderr, "PreToolUse", fmt.Errorf("read stdin: %w", err))
 	}
 
 	ev, err := adapter.ParseEvent(format, raw)
 	if err != nil {
+		logErr(auditCfgFromFlags(config.Default().AuditLog), string(format), "PreToolUse", err)
 		return failClosed(stderr, "PreToolUse", err)
 	}
 
 	cfg, err := config.Load(*configPath)
 	if err != nil {
+		logErr(auditCfgFromFlags(config.Default().AuditLog), string(format), ev.HookEventName, err)
 		return failClosed(stderr, ev.HookEventName, err)
 	}
+	cfg.AuditLog = auditCfgFromFlags(cfg.AuditLog)
 
 	ctx := context.Background()
 	eng, err := engine.New(ctx, *policyDir)
 	if err != nil {
+		logErr(cfg.AuditLog, string(format), ev.HookEventName, err)
 		return failClosed(stderr, ev.HookEventName, err)
 	}
 
 	input := preprocess.Build(ctx, ev, cfg)
 	verdict, err := eng.Evaluate(ctx, input)
 	if err != nil {
+		logErr(cfg.AuditLog, string(format), ev.HookEventName, err)
 		return failClosed(stderr, ev.HookEventName, err)
+	}
+
+	entry := audit.BuildVerdictEntry(string(format), ev, input, verdict, time.Since(start))
+	if werr := audit.Write(cfg.AuditLog, entry); werr != nil {
+		fmt.Fprintf(stderr, "custos: audit log warning: %v\n", werr)
 	}
 
 	out, code, err := adapter.RenderVerdict(format, ev.HookEventName, verdict)

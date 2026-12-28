@@ -15,6 +15,7 @@ type Config struct {
 	GitGuard        GitGuardConfig        `json:"git_guard"`
 	EgressGuard     EgressGuardConfig     `json:"egress_guard"`
 	ContextGuard    ContextGuardConfig    `json:"context_guard"`
+	AuditLog        AuditLogConfig        `json:"audit_log"`
 }
 
 // ContextGuardConfig controls opt-in context-bloat and polling-loop circuit breakers.
@@ -30,11 +31,20 @@ type ContextGuardConfig struct {
 	PollingMessage          string `json:"polling_message"`
 }
 
-// EgressGuardConfig prevents private patterns from leaking into repositories not owned by OwnOwners.
+// AuditLogConfig controls optional local JSONL audit logging.
+type AuditLogConfig struct {
+	Enabled bool   `json:"enabled"`
+	Path    string `json:"path"`
+	Mode    string `json:"mode"` // "blocks" (default) or "all"
+}
+
+// EgressGuardConfig prevents private patterns from leaking into repositories not owned by OwnOwners
+// or explicitly marked as public in PublicRepos (owner/repo).
 type EgressGuardConfig struct {
 	Enabled         bool     `json:"enabled"`
 	Message         string   `json:"message"`
 	OwnOwners       []string `json:"own_owners"`
+	PublicRepos     []string `json:"public_repos"`
 	PrivatePatterns []string `json:"private_patterns"`
 }
 
@@ -180,6 +190,7 @@ func Default() Config {
 			Enabled:         false,
 			Message:         "Private reference blocked from entering a repository outside own_owners",
 			OwnOwners:       []string{},
+			PublicRepos:     []string{},
 			PrivatePatterns: []string{},
 		},
 		ContextGuard: ContextGuardConfig{
@@ -192,6 +203,11 @@ func Default() Config {
 			PollingMinContextTokens: 100000,
 			PollingMaxStreak:        3,
 			PollingMessage:          "Stop polling in a heavy context; yield the turn or submit detached work via a runner",
+		},
+		AuditLog: AuditLogConfig{
+			Enabled: false,
+			Path:    "~/.local/state/custos/audit.jsonl",
+			Mode:    "blocks",
 		},
 	}
 }

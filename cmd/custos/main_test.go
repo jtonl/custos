@@ -86,4 +86,29 @@ func TestCLIEvalAndFailClosed(t *testing.T) {
 			t.Fatalf("fingerprint missing key name: %s", out.String())
 		}
 	})
+
+	t.Run("copilot format denies reading .env and writes audit log", func(t *testing.T) {
+		dir := t.TempDir()
+		logPath := filepath.Join(dir, "audit.jsonl")
+		in := `{"timestamp":1700000000,"cwd":"/app","toolName":"view","toolArgs":"{\"path\":\"/app/.env\"}"}`
+		var out, errBuf bytes.Buffer
+		code := run([]string{"eval", "--format", "copilot", "--audit-log", logPath, "--audit-mode", "all"}, strings.NewReader(in), &out, &errBuf)
+		if code != 0 {
+			t.Fatalf("expected exit 0, got %d (stderr=%s)", code, errBuf.String())
+		}
+		var resp map[string]any
+		if err := json.Unmarshal(out.Bytes(), &resp); err != nil {
+			t.Fatalf("invalid output JSON %q: %v", out.String(), err)
+		}
+		if resp["permissionDecision"] != "deny" {
+			t.Fatalf("expected deny, got %+v", resp)
+		}
+		logBytes, err := os.ReadFile(logPath)
+		if err != nil {
+			t.Fatalf("read audit log: %v", err)
+		}
+		if !strings.Contains(string(logBytes), `"format":"copilot"`) || !strings.Contains(string(logBytes), `"CUSTOS-CRED-001"`) {
+			t.Fatalf("unexpected audit log entry: %s", string(logBytes))
+		}
+	})
 }
