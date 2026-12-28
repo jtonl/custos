@@ -4,6 +4,7 @@ package adapter
 import (
 	"encoding/json"
 	"fmt"
+	"regexp"
 	"strings"
 
 	"github.com/jtonl/custos/internal/engine"
@@ -42,7 +43,7 @@ func ParseFormat(s string) (Format, error) {
 // ParseEvent decodes a raw stdin JSON payload into a normalized preprocess.Event.
 func ParseEvent(format Format, raw []byte) (preprocess.Event, error) {
 	switch format {
-	case FormatClaude, FormatCodex, FormatGeneric:
+	case FormatClaude, FormatGeneric:
 		var ev preprocess.Event
 		if err := json.Unmarshal(raw, &ev); err != nil {
 			return preprocess.Event{}, fmt.Errorf("parse %s event: %w", format, err)
@@ -55,11 +56,26 @@ func ParseEvent(format Format, raw []byte) (preprocess.Event, error) {
 		}
 		return ev, nil
 
+	case FormatCodex:
+		var ev preprocess.Event
+		if err := json.Unmarshal(raw, &ev); err != nil {
+			return preprocess.Event{}, fmt.Errorf("parse %s event: %w", format, err)
+		}
+		if ev.HookEventName == "" {
+			ev.HookEventName = "PreToolUse"
+		}
+		if ev.ToolInput == nil {
+			ev.ToolInput = map[string]any{}
+		}
+		ev.ToolName, ev.ToolInput = mapCodexTool(ev.ToolName, ev.ToolInput)
+		return ev, nil
+
 	case FormatAntigravity:
 		var payload struct {
 			HookEventName  string   `json:"hookEventName"`
 			CWD            string   `json:"cwd"`
 			SessionID      string   `json:"sessionId"`
+			TranscriptPath string   `json:"transcriptPath"`
 			WorkspacePaths []string `json:"workspacePaths"`
 			ToolCall       struct {
 				ID   string         `json:"id"`
@@ -80,12 +96,13 @@ func ParseEvent(format Format, raw []byte) (preprocess.Event, error) {
 		}
 		toolName, toolInput := mapAntigravityTool(payload.ToolCall.Name, payload.ToolCall.Args)
 		return preprocess.Event{
-			HookEventName: evName,
-			ToolName:      toolName,
-			CWD:           cwd,
-			SessionID:     payload.SessionID,
-			ToolUseID:     payload.ToolCall.ID,
-			ToolInput:     toolInput,
+			HookEventName:  evName,
+			ToolName:       toolName,
+			CWD:            cwd,
+			SessionID:      payload.SessionID,
+			ToolUseID:      payload.ToolCall.ID,
+			TranscriptPath: payload.TranscriptPath,
+			ToolInput:      toolInput,
 		}, nil
 
 	case FormatCopilot:
@@ -93,6 +110,45 @@ func ParseEvent(format Format, raw []byte) (preprocess.Event, error) {
 
 	default:
 		return preprocess.Event{}, fmt.Errorf("unsupported format %q", format)
+	}
+}
+
+var (
+	rePatchFileLine  = regexp.MustCompile(`(?m)^\*\*\*\s+(?:Update|Add|Delete)\s+File:\s+(.+?)\s*$`)
+	reExecWriteStdin = regexp.MustCompile(`write_stdin\s*\(`)
+	reExecCommand    = regexp.MustCompile(`exec_command\s*\(`)
+	reExecApplyPatch = regexp.MustCompile(`apply_patch\s*\(`)
+	reJSFieldCmd     = regexp.MustCompile(`(?:^|[{,\s])(?:cmd|command)\s*:\s*`)
+)
+
+func mapCodexTool(name string, args map[string]any) (string, map[string]any) {
+	if args == nil {
+		args = map[string]any{}
+	}
+	lower := strings.ToLower(strings.TrimSpace(name))
+	switch lower {
+	case "bash", "shell", "local_shell", "local_shell_call", "exec_command", "tools.exec_command":
+		out := cloneMap(args)
+		if cmd, ok := firstString(args, "command", "cmd", "script"); ok {
+			out["command"] = cmd
+		}
+		return "Bash", out
+
+	case "write_stdin", "tools.write_stdin":
+		out := cloneMap(args)
+		out["is_poll"] = isWriteStdinPoll(args)
+		return "WriteStdin", out
+
+	case "apply_patch", "tools.apply_patch":
+		patchText, _ := firstString(args, "input", "patch", "content")
+		return mapApplyPatch(patchText, args)
+
+	case "exec":
+		src, _ := firstString(args, "input", "code", "script", "command", "cmd")
+		return mapCodexExecJS(src, args)
+
+	default:
+		return name, args
 	}
 }
 
@@ -206,6 +262,146 @@ func mapCopilotTool(name string, args map[string]any) (string, map[string]any) {
 	default:
 		return name, args
 	}
+}
+
+func mapCodexExecJS(src string, orig map[string]any) (string, map[string]any) {
+	if strings.TrimSpace(src) == "" {
+		return "CodexExec", cloneMap(orig)
+	}
+	hasExecCmd := reExecCommand.MatchString(src)
+	hasWriteStdin := reExecWriteStdin.MatchString(src)
+	hasApplyPatch := reExecApplyPatch.MatchString(src)
+
+	if hasExecCmd {
+		cmds := extractExecCommands(src)
+		out := cloneMap(orig)
+		if len(cmds) > 0 {
+			out["command"] = strings.Join(cmds, "\n")
+		} else {
+			out["command"] = src
+		}
+		out["raw_exec"] = src
+		return "Bash", out
+	}
+
+	if hasWriteStdin {
+		out := cloneMap(orig)
+		out["raw_exec"] = src
+		out["is_poll"] = strings.Contains(src, "chars:''") ||
+			strings.Contains(src, `chars:""`) ||
+			strings.Contains(src, "chars: ''") ||
+			strings.Contains(src, `chars: ""`) ||
+			strings.Contains(src, "yield_time_ms")
+		return "WriteStdin", out
+	}
+
+	if hasApplyPatch {
+		return mapApplyPatch(src, orig)
+	}
+
+	out := cloneMap(orig)
+	out["raw_exec"] = src
+	return "CodexExec", out
+}
+
+// extractExecCommands extracts string literals assigned to cmd: or command: in JS exec_command({...}) calls.
+func extractExecCommands(src string) []string {
+	var cmds []string
+	locs := reJSFieldCmd.FindAllStringIndex(src, -1)
+	for _, loc := range locs {
+		rest := src[loc[1]:]
+		if lit, ok := parseJSStringLiteral(rest); ok && strings.TrimSpace(lit) != "" {
+			cmds = append(cmds, lit)
+		}
+	}
+	return cmds
+}
+
+func parseJSStringLiteral(s string) (string, bool) {
+	if len(s) == 0 {
+		return "", false
+	}
+	quote := s[0]
+	if quote != '`' && quote != '"' && quote != '\'' {
+		return "", false
+	}
+	var b strings.Builder
+	escaped := false
+	for i := 1; i < len(s); i++ {
+		ch := s[i]
+		if escaped {
+			switch ch {
+			case 'n':
+				b.WriteByte('\n')
+			case 't':
+				b.WriteByte('\t')
+			case 'r':
+				b.WriteByte('\r')
+			default:
+				b.WriteByte(ch)
+			}
+			escaped = false
+			continue
+		}
+		if ch == '\\' {
+			escaped = true
+			continue
+		}
+		if ch == quote {
+			return b.String(), true
+		}
+		b.WriteByte(ch)
+	}
+	return "", false
+}
+
+func mapApplyPatch(patchText string, orig map[string]any) (string, map[string]any) {
+	matches := rePatchFileLine.FindAllStringSubmatch(patchText, -1)
+	out := cloneMap(orig)
+	if len(matches) == 0 {
+		return "Edit", out
+	}
+	var paths []string
+	seen := map[string]bool{}
+	for _, m := range matches {
+		p := strings.TrimSpace(m[1])
+		// Ignore template interpolations like ${load('hist')}
+		if p == "" || strings.Contains(p, "${") || seen[p] {
+			continue
+		}
+		seen[p] = true
+		paths = append(paths, p)
+	}
+	if len(paths) == 1 {
+		out["file_path"] = paths[0]
+		return "Edit", out
+	}
+	if len(paths) > 1 {
+		out["file_path"] = paths[0]
+		edits := make([]any, 0, len(paths))
+		for _, p := range paths {
+			edits = append(edits, map[string]any{"file_path": p})
+		}
+		out["edits"] = edits
+		return "MultiEdit", out
+	}
+	return "Edit", out
+}
+
+func isWriteStdinPoll(args map[string]any) bool {
+	chars, hasChars := args["chars"].(string)
+	if !hasChars || strings.TrimSpace(chars) == "" {
+		return true
+	}
+	return false
+}
+
+func cloneMap(m map[string]any) map[string]any {
+	out := make(map[string]any, len(m))
+	for k, v := range m {
+		out[k] = v
+	}
+	return out
 }
 
 func mapAntigravityTool(name string, args map[string]any) (string, map[string]any) {

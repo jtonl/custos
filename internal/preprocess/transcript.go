@@ -1,0 +1,287 @@
+package preprocess
+
+import (
+	"bytes"
+	"encoding/json"
+	"io"
+	"math"
+	"os"
+	"strings"
+
+	"github.com/jtonl/custos/internal/shell"
+)
+
+const transcriptTailBytes = 64 * 1024
+
+type transcriptMetrics struct {
+	ContextTokens      int
+	ModelContextWindow int
+	RateLimit5hPct     int
+	TurnToolCalls      int
+	PriorPollStreak    int
+}
+
+// readTranscriptMetrics tail-reads up to 64 KB of a session JSONL transcript
+// (Codex rollout, Claude Code, or Antigravity) to extract context size, quota,
+// current-turn tool call count, and trailing polling streak.
+func readTranscriptMetrics(path string) transcriptMetrics {
+	if strings.TrimSpace(path) == "" {
+		return transcriptMetrics{}
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return transcriptMetrics{}
+	}
+	defer f.Close()
+
+	info, err := f.Stat()
+	if err != nil || info.IsDir() || info.Size() == 0 {
+		return transcriptMetrics{}
+	}
+
+	size := info.Size()
+	offset := int64(0)
+	if size > transcriptTailBytes {
+		offset = size - transcriptTailBytes
+	}
+	if _, err := f.Seek(offset, io.SeekStart); err != nil {
+		return transcriptMetrics{}
+	}
+	buf, err := io.ReadAll(f)
+	if err != nil || len(buf) == 0 {
+		return transcriptMetrics{}
+	}
+
+	// If we seeked into the middle of a line, drop the partial leading line.
+	if offset > 0 {
+		if nl := bytes.IndexByte(buf, '\n'); nl >= 0 {
+			buf = buf[nl+1:]
+		} else {
+			return transcriptMetrics{}
+		}
+	}
+
+	var m transcriptMetrics
+	var callPolls []bool
+
+	for _, rawLine := range bytes.Split(buf, []byte{'\n'}) {
+		rawLine = bytes.TrimSpace(rawLine)
+		if len(rawLine) == 0 {
+			continue
+		}
+		var obj map[string]any
+		if err := json.Unmarshal(rawLine, &obj); err != nil {
+			continue
+		}
+
+		typ, _ := obj["type"].(string)
+		switch typ {
+		case "event_msg":
+			payload, _ := obj["payload"].(map[string]any)
+			if payload == nil {
+				continue
+			}
+			pt, _ := payload["type"].(string)
+			switch pt {
+			case "task_started":
+				m.TurnToolCalls = 0
+				callPolls = callPolls[:0]
+			case "token_count":
+				parseCodexTokenCount(payload, &m)
+			}
+
+		case "token_usage_record":
+			if payload, ok := obj["payload"].(map[string]any); ok {
+				if usage, ok := payload["usage"].(map[string]any); ok {
+					if tok := intField(usage, "input_tokens"); tok > 0 {
+						m.ContextTokens = tok
+					}
+				}
+			}
+
+		case "response_item":
+			payload, _ := obj["payload"].(map[string]any)
+			if payload == nil {
+				continue
+			}
+			rt, _ := payload["type"].(string)
+			if rt == "custom_tool_call" || rt == "function_call" || rt == "local_shell_call" {
+				m.TurnToolCalls++
+				name, _ := payload["name"].(string)
+				args, _ := payload["input"].(string)
+				if args == "" {
+					args, _ = payload["arguments"].(string)
+				}
+				callPolls = append(callPolls, isRawCallPolling(name, args))
+			}
+
+		case "user":
+			// Claude Code user prompt boundary (ignore tool_result messages).
+			if msg, ok := obj["message"].(map[string]any); ok {
+				if !isClaudeToolResult(msg) {
+					m.TurnToolCalls = 0
+					callPolls = callPolls[:0]
+				}
+			}
+
+		case "assistant":
+			// Claude Code assistant message with usage and tool_use blocks.
+			if msg, ok := obj["message"].(map[string]any); ok {
+				if model, _ := msg["model"].(string); model != "<synthetic>" {
+					if usage, ok := msg["usage"].(map[string]any); ok {
+						tok := intField(usage, "input_tokens") +
+							intField(usage, "cache_creation_input_tokens") +
+							intField(usage, "cache_read_input_tokens")
+						if tok > 0 {
+							m.ContextTokens = tok
+						}
+					}
+				}
+				if content, ok := msg["content"].([]any); ok {
+					for _, item := range content {
+						block, ok := item.(map[string]any)
+						if !ok || block["type"] != "tool_use" {
+							continue
+						}
+						m.TurnToolCalls++
+						name, _ := block["name"].(string)
+						inp, _ := block["input"].(map[string]any)
+						cmd, _ := inp["command"].(string)
+						callPolls = append(callPolls, isRawCallPolling(name, cmd))
+					}
+				}
+			}
+
+		default:
+			// Antigravity or generic usage record fallback.
+			for _, key := range []string{"usage", "tokenUsage"} {
+				if usage, ok := obj[key].(map[string]any); ok {
+					tok := intField(usage, "input_tokens") + intField(usage, "inputTokens") +
+						intField(usage, "cache_read_input_tokens") + intField(usage, "cachedInputTokens")
+					if tok > 0 {
+						m.ContextTokens = tok
+					}
+				}
+			}
+		}
+	}
+
+	// Count trailing consecutive polling calls in the current turn.
+	streak := 0
+	for i := len(callPolls) - 1; i >= 0; i-- {
+		if !callPolls[i] {
+			break
+		}
+		streak++
+	}
+	m.PriorPollStreak = streak
+	return m
+}
+
+func parseCodexTokenCount(payload map[string]any, m *transcriptMetrics) {
+	if info, ok := payload["info"].(map[string]any); ok {
+		if ltu, ok := info["last_token_usage"].(map[string]any); ok {
+			if tok := intField(ltu, "input_tokens"); tok > 0 {
+				m.ContextTokens = tok
+			}
+		}
+		if win := intField(info, "model_context_window"); win > 0 {
+			m.ModelContextWindow = win
+		}
+	}
+	if rl, ok := payload["rate_limits"].(map[string]any); ok {
+		if primary, ok := rl["primary"].(map[string]any); ok {
+			if pct, ok := primary["used_percent"].(float64); ok {
+				m.RateLimit5hPct = int(math.Round(pct))
+			}
+		}
+	}
+}
+
+func isClaudeToolResult(msg map[string]any) bool {
+	content, ok := msg["content"].([]any)
+	if !ok {
+		return false
+	}
+	for _, item := range content {
+		if block, ok := item.(map[string]any); ok && block["type"] == "tool_result" {
+			return true
+		}
+	}
+	return false
+}
+
+func intField(m map[string]any, key string) int {
+	v, ok := m[key]
+	if !ok || v == nil {
+		return 0
+	}
+	switch n := v.(type) {
+	case float64:
+		return int(n)
+	case int:
+		return n
+	default:
+		return 0
+	}
+}
+
+func isRawCallPolling(name, argText string) bool {
+	lowerName := strings.ToLower(strings.TrimSpace(name))
+	if lowerName == "write_stdin" || lowerName == "writestdin" || lowerName == "relay_wait" {
+		return true
+	}
+	if lowerName == "exec" && strings.Contains(argText, "write_stdin(") && !strings.Contains(argText, "exec_command(") {
+		return true
+	}
+	trimmed := strings.TrimSpace(argText)
+	if trimmed == "" {
+		return false
+	}
+	// Quick heuristic for shell polling commands recorded in transcripts.
+	lowerArg := strings.ToLower(trimmed)
+	for _, pat := range []string{"sleep ", "watch ", "tail -f", "ps -eo", "ps -c ", "ps aux"} {
+		if strings.Contains(lowerArg, pat) {
+			return true
+		}
+	}
+	return false
+}
+
+// isCurrentCallPolling checks whether the incoming PreToolUse call is a polling/wait check.
+func isCurrentCallPolling(ev Event, analysis *shell.Analysis) bool {
+	switch ev.ToolName {
+	case "WriteStdin":
+		if poll, ok := ev.ToolInput["is_poll"].(bool); ok {
+			return poll
+		}
+		return true
+	case "relay_wait":
+		return true
+	case "Bash":
+		if analysis == nil || len(analysis.Commands) == 0 {
+			return false
+		}
+		hasPollCmd := false
+		for _, cmd := range analysis.Commands {
+			base := strings.ToLower(cmd.BaseName)
+			switch base {
+			case "sleep", "watch", "ps", "pgrep":
+				hasPollCmd = true
+			case "tail":
+				for _, a := range cmd.Args {
+					if a == "-f" || a == "-F" || a == "--follow" {
+						hasPollCmd = true
+					}
+				}
+			case "ls", "grep", "egrep", "rg", "head", "wc", "true":
+				// Benign status companions alongside ps/sleep.
+			default:
+				return false
+			}
+		}
+		return hasPollCmd
+	default:
+		return false
+	}
+}

@@ -14,7 +14,21 @@ type Config struct {
 	PolicyLockdown  PolicyLockdownConfig  `json:"policy_lockdown"`
 	GitGuard        GitGuardConfig        `json:"git_guard"`
 	EgressGuard     EgressGuardConfig     `json:"egress_guard"`
+	ContextGuard    ContextGuardConfig    `json:"context_guard"`
 	AuditLog        AuditLogConfig        `json:"audit_log"`
+}
+
+// ContextGuardConfig controls opt-in context-bloat and polling-loop circuit breakers.
+type ContextGuardConfig struct {
+	Enabled                 bool   `json:"enabled"`
+	AskThresholdTokens      int    `json:"ask_threshold_tokens"`
+	AskThreshold5hPct       int    `json:"ask_threshold_5h_pct"`
+	AskTurnCalls            int    `json:"ask_turn_calls"`
+	AskMessage              string `json:"ask_message"`
+	BlockPolling            bool   `json:"block_polling"`
+	PollingMinContextTokens int    `json:"polling_min_context_tokens"`
+	PollingMaxStreak        int    `json:"polling_max_streak"`
+	PollingMessage          string `json:"polling_message"`
 }
 
 // AuditLogConfig controls optional local JSONL audit logging.
@@ -178,6 +192,17 @@ func Default() Config {
 			OwnOwners:       []string{},
 			PublicRepos:     []string{},
 			PrivatePatterns: []string{},
+		},
+		ContextGuard: ContextGuardConfig{
+			Enabled:                 false,
+			AskThresholdTokens:      180000,
+			AskThreshold5hPct:       0,
+			AskTurnCalls:            25,
+			AskMessage:              "Deny this call and run /clear, compact context, or hand off to a fresh session",
+			BlockPolling:            true,
+			PollingMinContextTokens: 100000,
+			PollingMaxStreak:        3,
+			PollingMessage:          "Stop polling in a heavy context; yield the turn or submit detached work via a runner",
 		},
 		AuditLog: AuditLogConfig{
 			Enabled: false,
