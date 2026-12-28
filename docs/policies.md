@@ -21,7 +21,8 @@ Pass it via `--config config.json` or the `CUSTOS_CONFIG` environment variable. 
 - `protected_paths`: write/redirect/destructive protection for system paths (`/etc/`, `/System/`, `~/.ssh/`).
 - `policy_lockdown`: total lockdown on policy config directories (`.custos/`, `.policy/`, `.git/hooks/`).
 - `git_guard`: protected branches (`main`, `master`), `--no-verify` blocking, and transcript/credential commit prevention.
-- `egress_guard` *(disabled by default)*: set `enabled: true`, `own_owners`, and `private_patterns` to block private references from being written, committed, or posted via `gh` into external repositories. See [Cross-Repository Egress Guard](egress-guard.md) for details.
+- `egress_guard` *(disabled by default)*: set `enabled: true`, `own_owners`, optional `public_repos` (`["owner/repo"]` to enforce egress on public repos under `own_owners`), and `private_patterns` to block private references from being written, committed, or posted via `gh` into external or public repositories. See [Cross-Repository Egress Guard](egress-guard.md) for details.
+- `context_guard` *(disabled by default)*: set `enabled: true` to enable dynamic cumulative-turn input budgets (`ask_turn_input_tokens`, scaled by remaining 5h quota via `min_headroom_scale`), outer static/window-percentage backstops (`ask_threshold_tokens`, `ask_window_pct`, `ask_turn_calls`), and polling-loop blocking (`block_polling`, `polling_min_context_tokens`, `polling_max_streak`). See [Context & Polling Guard](context-guard.md) for details.
 
 ## Authoring Custom Rego Policies
 

@@ -140,3 +140,47 @@ func TestReadTranscriptMetricsMissingFileFailsSafe(t *testing.T) {
 		t.Fatalf("expected zero metrics for missing file, got %+v", m)
 	}
 }
+
+func TestDynamicTurnInputTokensAndHeadroomScaling(t *testing.T) {
+	dir := t.TempDir()
+	p := filepath.Join(dir, "claude-dedup.jsonl")
+	lines := []string{
+		`{"type":"user","message":{"role":"user","content":"Check"}}`,
+		`{"type":"assistant","message":{"id":"msg_1","model":"claude-opus-5-6","usage":{"input_tokens":10,"cache_creation_input_tokens":0,"cache_read_input_tokens":195000},"content":[{"type":"tool_use","name":"Bash","input":{"command":"ls"}}]}}`,
+		// Duplicate streaming record with same message id must not double-count.
+		`{"type":"assistant","message":{"id":"msg_1","model":"claude-opus-5-6","usage":{"input_tokens":10,"cache_creation_input_tokens":0,"cache_read_input_tokens":195000},"content":[]}}`,
+		`{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"1","content":"ok"}]}}`,
+		`{"type":"assistant","message":{"id":"msg_2","model":"claude-opus-5-6","usage":{"input_tokens":10,"cache_creation_input_tokens":0,"cache_read_input_tokens":196000},"content":[]}}`,
+	}
+	if err := os.WriteFile(p, []byte(strings.Join(lines, "\n")+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg := config.Default()
+	cfg.ContextGuard.Enabled = true
+	cfg.ContextGuard.AskTurnInputTokens = 3000000
+	cfg.ContextGuard.MinHeadroomScale = 0.15
+
+	in := Build(context.Background(), Event{
+		HookEventName:  "PreToolUse",
+		ToolName:       "Bash",
+		CWD:            dir,
+		TranscriptPath: p,
+		ToolInput:      map[string]any{"command": "git status"},
+	}, cfg)
+
+	if in.Signals.TurnInputTokens != 391020 {
+		t.Fatalf("TurnInputTokens = %d, want 391020", in.Signals.TurnInputTokens)
+	}
+	if in.Signals.EffectiveTurnBudget != 3000000 {
+		t.Fatalf("EffectiveTurnBudget = %d, want 3000000 (no 5h pct)", in.Signals.EffectiveTurnBudget)
+	}
+
+	// Verify headroom scaling at 75% (0.25) and 95% (clamped to 0.15 floor).
+	if got := computeEffectiveTurnBudget(cfg.ContextGuard, 75); got != 750000 {
+		t.Fatalf("budget at 75%% = %d, want 750000", got)
+	}
+	if got := computeEffectiveTurnBudget(cfg.ContextGuard, 95); got != 450000 {
+		t.Fatalf("budget at 95%% (floor 0.15) = %d, want 450000", got)
+	}
+}
