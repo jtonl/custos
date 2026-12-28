@@ -66,9 +66,55 @@ Add to `.claude/settings.json`:
 }
 ```
 
+### OpenAI Codex CLI hook
+
+Add to `.codex/hooks.json` (or `~/.codex/hooks.json`):
+
+```json
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": ".*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "custos eval --format codex",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  }
+}
+```
+
 ### Antigravity hook
 
 Configure `custos eval --format antigravity` as the `PreToolUse` command hook.
+
+### GitHub Copilot CLI hook
+
+Add `.github/hooks/custos.json`:
+
+```json
+{
+  "version": 1,
+  "hooks": {
+    "preToolUse": [
+      {
+        "type": "command",
+        "bash": "custos eval --format copilot",
+        "timeoutSec": 10
+      }
+    ]
+  }
+}
+```
+
+### Local Audit Logging
+
+Enable metadata-only JSONL audit logging via `config.json` (`audit_log.enabled: true`) or `--audit-log ~/.local/state/custos/audit.jsonl` (mode `blocks` or `all`). File contents, diffs, PR bodies, and raw Bash argument strings are never logged.
 
 ### Generic / CI evaluation
 
