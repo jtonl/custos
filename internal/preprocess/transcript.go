@@ -8,22 +8,56 @@ import (
 	"os"
 	"strings"
 
+	"github.com/jtonl/custos/internal/config"
 	"github.com/jtonl/custos/internal/shell"
 )
 
-const transcriptTailBytes = 64 * 1024
+const transcriptTailBytes = 256 * 1024
 
 type transcriptMetrics struct {
 	ContextTokens      int
 	ModelContextWindow int
 	RateLimit5hPct     int
 	TurnToolCalls      int
+	TurnInputTokens    int
 	PriorPollStreak    int
 }
 
-// readTranscriptMetrics tail-reads up to 64 KB of a session JSONL transcript
+// computeEffectiveTurnBudget scales ask_turn_input_tokens by remaining 5-hour quota headroom
+// when rate_limit_5h_pct is reported: B_eff = B_turn * max((100 - u)/100, min_headroom_scale).
+func computeEffectiveTurnBudget(cfg config.ContextGuardConfig, used5hPct int) int {
+	if cfg.AskTurnInputTokens <= 0 {
+		return 0
+	}
+	if used5hPct <= 0 {
+		return cfg.AskTurnInputTokens
+	}
+	minScale := cfg.MinHeadroomScale
+	if minScale <= 0 || minScale > 1 {
+		minScale = 0.15
+	}
+	scale := float64(100-used5hPct) / 100.0
+	if scale < minScale {
+		scale = minScale
+	}
+	return int(math.Round(float64(cfg.AskTurnInputTokens) * scale))
+}
+
+// computeEstimatedCallsRemaining estimates how many calls remain in the 5h window at the current context size.
+func computeEstimatedCallsRemaining(cfg config.ContextGuardConfig, contextTokens, used5hPct int) int {
+	if cfg.BurnRatePctPerM <= 0 || contextTokens <= 0 || used5hPct <= 0 || used5hPct >= 100 {
+		return 0
+	}
+	perCallPct := cfg.BurnRatePctPerM * (float64(contextTokens) / 1_000_000.0)
+	if perCallPct <= 0 {
+		return 0
+	}
+	return int(float64(100-used5hPct) / perCallPct)
+}
+
+// readTranscriptMetrics tail-reads up to 256 KB of a session JSONL transcript
 // (Codex rollout, Claude Code, or Antigravity) to extract context size, quota,
-// current-turn tool call count, and trailing polling streak.
+// current-turn tool call count, cumulative turn input tokens, and trailing polling streak.
 func readTranscriptMetrics(path string) transcriptMetrics {
 	if strings.TrimSpace(path) == "" {
 		return transcriptMetrics{}
@@ -63,6 +97,18 @@ func readTranscriptMetrics(path string) transcriptMetrics {
 
 	var m transcriptMetrics
 	var callPolls []bool
+	seenClaudeMsgID := map[string]bool{}
+	codexTurnFromTokenCount := 0
+	codexTurnFromUsageRec := 0
+
+	resetTurn := func() {
+		m.TurnToolCalls = 0
+		m.TurnInputTokens = 0
+		callPolls = callPolls[:0]
+		clear(seenClaudeMsgID)
+		codexTurnFromTokenCount = 0
+		codexTurnFromUsageRec = 0
+	}
 
 	for _, rawLine := range bytes.Split(buf, []byte{'\n'}) {
 		rawLine = bytes.TrimSpace(rawLine)
@@ -84,10 +130,11 @@ func readTranscriptMetrics(path string) transcriptMetrics {
 			pt, _ := payload["type"].(string)
 			switch pt {
 			case "task_started":
-				m.TurnToolCalls = 0
-				callPolls = callPolls[:0]
+				resetTurn()
 			case "token_count":
-				parseCodexTokenCount(payload, &m)
+				if tok := parseCodexTokenCount(payload, &m); tok > 0 {
+					codexTurnFromTokenCount += tok
+				}
 			}
 
 		case "token_usage_record":
@@ -95,6 +142,7 @@ func readTranscriptMetrics(path string) transcriptMetrics {
 				if usage, ok := payload["usage"].(map[string]any); ok {
 					if tok := intField(usage, "input_tokens"); tok > 0 {
 						m.ContextTokens = tok
+						codexTurnFromUsageRec += tok
 					}
 				}
 			}
@@ -119,8 +167,7 @@ func readTranscriptMetrics(path string) transcriptMetrics {
 			// Claude Code user prompt boundary (ignore tool_result messages).
 			if msg, ok := obj["message"].(map[string]any); ok {
 				if !isClaudeToolResult(msg) {
-					m.TurnToolCalls = 0
-					callPolls = callPolls[:0]
+					resetTurn()
 				}
 			}
 
@@ -134,6 +181,13 @@ func readTranscriptMetrics(path string) transcriptMetrics {
 							intField(usage, "cache_read_input_tokens")
 						if tok > 0 {
 							m.ContextTokens = tok
+							msgID, _ := msg["id"].(string)
+							if msgID == "" || !seenClaudeMsgID[msgID] {
+								if msgID != "" {
+									seenClaudeMsgID[msgID] = true
+								}
+								m.TurnInputTokens += tok
+							}
 						}
 					}
 				}
@@ -154,14 +208,14 @@ func readTranscriptMetrics(path string) transcriptMetrics {
 
 		case "USER_INPUT":
 			// Antigravity user turn boundary.
-			m.TurnToolCalls = 0
-			callPolls = callPolls[:0]
+			resetTurn()
 
 		case "PLANNER_RESPONSE":
 			// Antigravity model response: input_tokens and cache_read_tokens are disjoint top-level fields.
 			tok := intField(obj, "input_tokens") + intField(obj, "cache_read_tokens")
 			if tok > 0 {
 				m.ContextTokens = tok
+				m.TurnInputTokens += tok
 			}
 			if toolCalls, ok := obj["tool_calls"].([]any); ok {
 				for _, item := range toolCalls {
@@ -185,10 +239,18 @@ func readTranscriptMetrics(path string) transcriptMetrics {
 						intField(usage, "cache_read_input_tokens") + intField(usage, "cachedInputTokens")
 					if tok > 0 {
 						m.ContextTokens = tok
+						m.TurnInputTokens += tok
 					}
 				}
 			}
 		}
+	}
+
+	// Avoid double-counting Codex token_count + token_usage_record pairs.
+	if codexTurnFromTokenCount > 0 {
+		m.TurnInputTokens += codexTurnFromTokenCount
+	} else if codexTurnFromUsageRec > 0 {
+		m.TurnInputTokens += codexTurnFromUsageRec
 	}
 
 	// Count trailing consecutive polling calls in the current turn.
@@ -203,11 +265,13 @@ func readTranscriptMetrics(path string) transcriptMetrics {
 	return m
 }
 
-func parseCodexTokenCount(payload map[string]any, m *transcriptMetrics) {
+func parseCodexTokenCount(payload map[string]any, m *transcriptMetrics) int {
+	tok := 0
 	if info, ok := payload["info"].(map[string]any); ok {
 		if ltu, ok := info["last_token_usage"].(map[string]any); ok {
-			if tok := intField(ltu, "input_tokens"); tok > 0 {
-				m.ContextTokens = tok
+			if t := intField(ltu, "input_tokens"); t > 0 {
+				m.ContextTokens = t
+				tok = t
 			}
 		}
 		if win := intField(info, "model_context_window"); win > 0 {
@@ -221,6 +285,7 @@ func parseCodexTokenCount(payload map[string]any, m *transcriptMetrics) {
 			}
 		}
 	}
+	return tok
 }
 
 func isClaudeToolResult(msg map[string]any) bool {

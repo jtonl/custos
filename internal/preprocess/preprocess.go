@@ -27,15 +27,18 @@ type Event struct {
 
 // Signals holds runtime context gathered during preprocessing (e.g., current git branch, transcript metrics).
 type Signals struct {
-	CurrentBranch      string `json:"current_branch,omitempty"`
-	GitRepoRoot        string `json:"git_repo_root,omitempty"`
-	HomeDir            string `json:"home_dir,omitempty"`
-	ContextTokens      int    `json:"context_tokens,omitempty"`
-	ModelContextWindow int    `json:"model_context_window,omitempty"`
-	RateLimit5hPct     int    `json:"rate_limit_5h_pct,omitempty"`
-	TurnToolCalls      int    `json:"turn_tool_calls,omitempty"`
-	PollStreak         int    `json:"poll_streak,omitempty"`
-	IsPollingCall      bool   `json:"is_polling_call,omitempty"`
+	CurrentBranch           string `json:"current_branch,omitempty"`
+	GitRepoRoot             string `json:"git_repo_root,omitempty"`
+	HomeDir                 string `json:"home_dir,omitempty"`
+	ContextTokens           int    `json:"context_tokens,omitempty"`
+	ModelContextWindow      int    `json:"model_context_window,omitempty"`
+	RateLimit5hPct          int    `json:"rate_limit_5h_pct,omitempty"`
+	TurnToolCalls           int    `json:"turn_tool_calls,omitempty"`
+	TurnInputTokens         int    `json:"turn_input_tokens,omitempty"`
+	EffectiveTurnBudget     int    `json:"effective_turn_budget,omitempty"`
+	EstimatedCallsRemaining int    `json:"estimated_calls_remaining,omitempty"`
+	PollStreak              int    `json:"poll_streak,omitempty"`
+	IsPollingCall           bool   `json:"is_polling_call,omitempty"`
 }
 
 // Input is the complete document passed to OPA as `input`.
@@ -110,6 +113,9 @@ func Build(ctx context.Context, ev Event, cfg config.Config) Input {
 	in.Signals.ModelContextWindow = tm.ModelContextWindow
 	in.Signals.RateLimit5hPct = tm.RateLimit5hPct
 	in.Signals.TurnToolCalls = tm.TurnToolCalls
+	in.Signals.TurnInputTokens = tm.TurnInputTokens
+	in.Signals.EffectiveTurnBudget = computeEffectiveTurnBudget(cfg.ContextGuard, tm.RateLimit5hPct)
+	in.Signals.EstimatedCallsRemaining = computeEstimatedCallsRemaining(cfg.ContextGuard, tm.ContextTokens, tm.RateLimit5hPct)
 	in.Signals.IsPollingCall = isCurrentCallPolling(ev, in.Shell)
 	if in.Signals.IsPollingCall {
 		in.Signals.PollStreak = tm.PriorPollStreak + 1

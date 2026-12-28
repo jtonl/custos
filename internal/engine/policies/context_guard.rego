@@ -20,7 +20,23 @@ deny contains d if {
 	}
 }
 
-# CUSTOS-CTX-001: Ask before continuing tool calls once context exceeds the configured soft gate.
+# CUSTOS-CTX-001 (dynamic): Ask when cumulative turn input tokens exceed the headroom-scaled budget.
+ask contains d if {
+	cfg := input.config.context_guard
+	cfg.enabled
+	input.signals.effective_turn_budget > 0
+	input.signals.turn_input_tokens >= input.signals.effective_turn_budget
+	d := {
+		"rule_id": "CUSTOS-CTX-001",
+		"severity": "medium",
+		"reason": sprintf(
+			"Turn cumulative input is %d tokens (exceeds dynamic budget %d; context %s; %s). %s",
+			[input.signals.turn_input_tokens, input.signals.effective_turn_budget, context_summary, quota_summary, cfg.ask_message],
+		),
+	}
+}
+
+# CUSTOS-CTX-001 (static backstop): Ask when single-call context exceeds the configured soft gate.
 ask contains d if {
 	cfg := input.config.context_guard
 	cfg.enabled
@@ -32,6 +48,24 @@ ask contains d if {
 		"reason": sprintf(
 			"Context is %s (exceeds %d custos soft gate; %s). %s",
 			[context_summary, cfg.ask_threshold_tokens, quota_summary, cfg.ask_message],
+		),
+	}
+}
+
+# CUSTOS-CTX-001 (window fraction): Ask when context exceeds a percentage of the model's window.
+ask contains d if {
+	cfg := input.config.context_guard
+	cfg.enabled
+	cfg.ask_window_pct > 0
+	input.signals.model_context_window > 0
+	pct := floor((input.signals.context_tokens * 100) / input.signals.model_context_window)
+	pct >= cfg.ask_window_pct
+	d := {
+		"rule_id": "CUSTOS-CTX-001",
+		"severity": "medium",
+		"reason": sprintf(
+			"Context is %s (%d%% of window; exceeds %d%% gate; %s). %s",
+			[context_summary, pct, cfg.ask_window_pct, quota_summary, cfg.ask_message],
 		),
 	}
 }

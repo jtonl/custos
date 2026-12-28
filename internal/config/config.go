@@ -20,15 +20,19 @@ type Config struct {
 
 // ContextGuardConfig controls opt-in context-bloat and polling-loop circuit breakers.
 type ContextGuardConfig struct {
-	Enabled                 bool   `json:"enabled"`
-	AskThresholdTokens      int    `json:"ask_threshold_tokens"`
-	AskThreshold5hPct       int    `json:"ask_threshold_5h_pct"`
-	AskTurnCalls            int    `json:"ask_turn_calls"`
-	AskMessage              string `json:"ask_message"`
-	BlockPolling            bool   `json:"block_polling"`
-	PollingMinContextTokens int    `json:"polling_min_context_tokens"`
-	PollingMaxStreak        int    `json:"polling_max_streak"`
-	PollingMessage          string `json:"polling_message"`
+	Enabled                 bool    `json:"enabled"`
+	AskThresholdTokens      int     `json:"ask_threshold_tokens"`
+	AskWindowPct            int     `json:"ask_window_pct"`
+	AskThreshold5hPct       int     `json:"ask_threshold_5h_pct"`
+	AskTurnCalls            int     `json:"ask_turn_calls"`
+	AskTurnInputTokens      int     `json:"ask_turn_input_tokens"`
+	MinHeadroomScale        float64 `json:"min_headroom_scale"`
+	BurnRatePctPerM         float64 `json:"burn_rate_pct_per_m"`
+	AskMessage              string  `json:"ask_message"`
+	BlockPolling            bool    `json:"block_polling"`
+	PollingMinContextTokens int     `json:"polling_min_context_tokens"`
+	PollingMaxStreak        int     `json:"polling_max_streak"`
+	PollingMessage          string  `json:"polling_message"`
 }
 
 // AuditLogConfig controls optional local JSONL audit logging.
@@ -196,8 +200,12 @@ func Default() Config {
 		ContextGuard: ContextGuardConfig{
 			Enabled:                 false,
 			AskThresholdTokens:      180000,
+			AskWindowPct:            0,
 			AskThreshold5hPct:       0,
 			AskTurnCalls:            25,
+			AskTurnInputTokens:      3000000,
+			MinHeadroomScale:        0.15,
+			BurnRatePctPerM:         0,
 			AskMessage:              "Deny this call and run /clear, compact context, or hand off to a fresh session",
 			BlockPolling:            true,
 			PollingMinContextTokens: 100000,
