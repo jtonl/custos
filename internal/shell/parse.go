@@ -1,0 +1,624 @@
+// Package shell parses Bash commands into a structured AST summary using mvdan.cc/sh/v3/syntax.
+package shell
+
+import (
+	"bytes"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+
+	"mvdan.cc/sh/v3/syntax"
+)
+
+// Analysis holds the structured security-relevant facts extracted from a Bash command string.
+type Analysis struct {
+	Raw             string    `json:"raw"`
+	Parsed          bool      `json:"parsed"`
+	ParseError      string    `json:"parse_error,omitempty"`
+	Commands        []Command `json:"commands"`
+	AllPaths        []string  `json:"all_paths"`
+	AffectedParents []string  `json:"affected_parents"`
+}
+
+// Command describes one simple command found anywhere in the Bash AST.
+type Command struct {
+	RawName        string     `json:"raw_name"`
+	BaseName       string     `json:"base_name"`
+	Args           []string   `json:"args"`
+	NonProseArgs   []string   `json:"non_prose_args"`
+	Redirects      []Redirect `json:"redirects"`
+	CWD            string     `json:"cwd"`
+	IsSource       bool       `json:"is_source"`
+	SourceTarget   string     `json:"source_target,omitempty"`
+	IsSymlink      bool       `json:"is_symlink"`
+	IsDestructive  bool       `json:"is_destructive"`
+	IsGit          bool       `json:"is_git"`
+	GitOp          string     `json:"git_op,omitempty"`
+	GitDir         string     `json:"git_dir,omitempty"`
+	GitFlags       []string   `json:"git_flags,omitempty"`
+	GitArgs        []string   `json:"git_args,omitempty"`
+	PathCandidates []string   `json:"path_candidates"`
+}
+
+// Redirect describes a shell I/O redirection attached to a command.
+type Redirect struct {
+	Op     string `json:"op"`
+	Target string `json:"target"`
+}
+
+// proseFlags lists flags whose argument value is human prose (commit messages, PR bodies, titles)
+// rather than a filesystem path or shell flag.
+var proseFlags = map[string]map[string]bool{
+	"git": {
+		"-m":        true,
+		"--message": true,
+	},
+	"gh": {
+		"-t":      true,
+		"--title": true,
+		"-b":      true,
+		"--body":  true,
+		"-m":      true,
+		"--notes": true,
+	},
+}
+
+var destructiveCommands = map[string]bool{
+	"rm":    true,
+	"rmdir": true,
+	"mv":    true,
+	"chmod": true,
+	"chown": true,
+	"chgrp": true,
+	"shred": true,
+	"dd":    true,
+}
+
+// Analyze parses a Bash command string into a structured Analysis.
+// If parsing fails, Parsed is false and ParseError is populated; policies can decide how to handle it.
+func Analyze(command, initialCWD string) Analysis {
+	res := Analysis{
+		Raw:             command,
+		Commands:        []Command{},
+		AllPaths:        []string{},
+		AffectedParents: []string{},
+	}
+	if strings.TrimSpace(command) == "" {
+		res.Parsed = true
+		return res
+	}
+
+	parser := syntax.NewParser(syntax.Variant(syntax.LangBash))
+	file, err := parser.Parse(strings.NewReader(command), "command")
+	if err != nil {
+		res.Parsed = false
+		res.ParseError = err.Error()
+		return res
+	}
+	res.Parsed = true
+
+	curCWD := initialCWD
+	if curCWD == "" {
+		curCWD, _ = os.Getwd()
+	}
+
+	pathSet := make(map[string]struct{})
+	parentSet := make(map[string]struct{})
+	addPath := func(p string) {
+		if p == "" {
+			return
+		}
+		if _, ok := pathSet[p]; !ok {
+			pathSet[p] = struct{}{}
+			res.AllPaths = append(res.AllPaths, p)
+		}
+	}
+	addParent := func(p string) {
+		if p == "" {
+			return
+		}
+		if _, ok := parentSet[p]; !ok {
+			parentSet[p] = struct{}{}
+			res.AffectedParents = append(res.AffectedParents, p)
+		}
+	}
+
+	var walkStmts func(stmts []*syntax.Stmt, cwd string) string
+	var walkNode func(node syntax.Node, cwd string)
+
+	walkNode = func(node syntax.Node, cwd string) {
+		if node == nil {
+			return
+		}
+		syntax.Walk(node, func(n syntax.Node) bool {
+			if n == nil {
+				return false
+			}
+			switch x := n.(type) {
+			case *syntax.CallExpr:
+				if len(x.Args) > 0 {
+					cmd := extractCall(x, nil, cwd)
+					res.Commands = append(res.Commands, cmd)
+					for _, p := range cmd.PathCandidates {
+						addPath(p)
+					}
+					if cmd.IsDestructive {
+						for _, p := range cmd.PathCandidates {
+							addParent(p)
+						}
+					}
+				}
+				// Continue walking inside args/assigns to catch nested $(...) and process substitutions.
+				return true
+			}
+			return true
+		})
+	}
+
+	walkStmts = func(stmts []*syntax.Stmt, cwd string) string {
+		for _, stmt := range stmts {
+			if stmt == nil {
+				continue
+			}
+			switch x := stmt.Cmd.(type) {
+			case *syntax.CallExpr:
+				if len(x.Args) > 0 {
+					cmd := extractCall(x, stmt.Redirs, cwd)
+					res.Commands = append(res.Commands, cmd)
+					for _, p := range cmd.PathCandidates {
+						addPath(p)
+					}
+					if cmd.IsDestructive {
+						for _, p := range cmd.PathCandidates {
+							addParent(p)
+						}
+					}
+					if cmd.BaseName == "cd" {
+						cwd = applyCD(cwd, cmd.Args)
+					}
+					// Walk arguments and assignments for nested command substitutions $(...) / backticks.
+					for _, a := range x.Args {
+						walkSubstitutions(a, cwd, walkNode)
+					}
+					for _, as := range x.Assigns {
+						walkSubstitutions(as, cwd, walkNode)
+					}
+					for _, r := range stmt.Redirs {
+						walkSubstitutions(r, cwd, walkNode)
+					}
+				} else if len(stmt.Redirs) > 0 {
+					// Standalone redirection like `> /etc/foo`
+					cmd := Command{
+						CWD:            cwd,
+						Args:           []string{},
+						NonProseArgs:   []string{},
+						Redirects:      extractRedirects(stmt.Redirs, cwd),
+						PathCandidates: []string{},
+					}
+					for _, r := range cmd.Redirects {
+						if r.Target != "" {
+							cmd.PathCandidates = append(cmd.PathCandidates, r.Target)
+							addPath(r.Target)
+						}
+					}
+					res.Commands = append(res.Commands, cmd)
+				}
+			case *syntax.BinaryCmd:
+				// Track sequential cd across `&&`, `||`, `;`; keep pipelines isolated.
+				leftCWD := walkStmts([]*syntax.Stmt{x.X}, cwd)
+				if x.Op == syntax.AndStmt || x.Op == syntax.OrStmt {
+					cwd = walkStmts([]*syntax.Stmt{x.Y}, leftCWD)
+				} else {
+					_ = walkStmts([]*syntax.Stmt{x.Y}, cwd)
+				}
+			case *syntax.Subshell:
+				_ = walkStmts(x.Stmts, cwd)
+			case *syntax.Block:
+				cwd = walkStmts(x.Stmts, cwd)
+			case *syntax.IfClause:
+				_ = walkStmts(x.Cond, cwd)
+				_ = walkStmts(x.Then, cwd)
+				if x.Else != nil {
+					_ = walkStmts([]*syntax.Stmt{{Cmd: x.Else}}, cwd)
+				}
+			case *syntax.WhileClause:
+				_ = walkStmts(x.Cond, cwd)
+				_ = walkStmts(x.Do, cwd)
+			case *syntax.ForClause:
+				_ = walkStmts(x.Do, cwd)
+			case *syntax.CaseClause:
+				for _, item := range x.Items {
+					_ = walkStmts(item.Stmts, cwd)
+				}
+			case *syntax.FuncDecl:
+				if x.Body != nil {
+					_ = walkStmts([]*syntax.Stmt{x.Body}, cwd)
+				}
+			default:
+				if stmt.Cmd != nil {
+					walkNode(stmt.Cmd, cwd)
+				}
+			}
+		}
+		return cwd
+	}
+
+	_ = walkStmts(file.Stmts, curCWD)
+	return res
+}
+
+// walkSubstitutions visits only nested CmdSubst / ProcSubst inside an AST node.
+func walkSubstitutions(node syntax.Node, cwd string, walkNode func(syntax.Node, string)) {
+	syntax.Walk(node, func(n syntax.Node) bool {
+		switch s := n.(type) {
+		case *syntax.CmdSubst:
+			for _, st := range s.Stmts {
+				walkNode(st, cwd)
+			}
+			return false
+		case *syntax.ProcSubst:
+			for _, st := range s.Stmts {
+				walkNode(st, cwd)
+			}
+			return false
+		}
+		return true
+	})
+}
+
+func extractCall(call *syntax.CallExpr, redirs []*syntax.Redirect, cwd string) Command {
+	words := make([]string, 0, len(call.Args))
+	for _, w := range call.Args {
+		words = append(words, wordString(w))
+	}
+
+	rawName := words[0]
+	baseName := filepath.Base(rawName)
+	args := words[1:]
+
+	// Unwrap common command wrappers like sudo, env, command, builtin, exec, timeout.
+	rawName, baseName, args = unwrapPrefix(rawName, baseName, args)
+
+	nonProse := stripProseArgs(baseName, args)
+	parsedRedirs := extractRedirects(redirs, cwd)
+
+	cmd := Command{
+		RawName:        rawName,
+		BaseName:       baseName,
+		Args:           args,
+		NonProseArgs:   nonProse,
+		Redirects:      parsedRedirs,
+		CWD:            cwd,
+		IsDestructive:  destructiveCommands[baseName],
+		PathCandidates: []string{},
+	}
+
+	// Detect `source` / `.`
+	if baseName == "source" || rawName == "." {
+		cmd.IsSource = true
+		if len(args) > 0 {
+			cmd.SourceTarget = resolveCandidate(cwd, args[0])
+		}
+	}
+
+	// Detect symlink creation (`ln -s`, `ln -sf`, `ln --symbolic`)
+	if baseName == "ln" && hasSymlinkFlag(args) {
+		cmd.IsSymlink = true
+	}
+
+	// Detect git operations cleanly from parsed argv
+	if baseName == "git" {
+		cmd.IsGit = true
+		cmd.GitOp, cmd.GitDir, cmd.GitFlags, cmd.GitArgs = parseGitArgs(args, cwd)
+	}
+
+	// Collect canonical path candidates (resolving against cwd and ~ to avoid duplicate raw/resolved hits).
+	seen := make(map[string]struct{})
+	addCand := func(raw string) {
+		if raw == "" || strings.HasPrefix(raw, "-") {
+			return
+		}
+		target := resolveCandidate(cwd, raw)
+		if target == "" {
+			target = raw
+		}
+		if _, ok := seen[target]; !ok {
+			seen[target] = struct{}{}
+			cmd.PathCandidates = append(cmd.PathCandidates, target)
+		}
+	}
+
+	for _, a := range nonProse {
+		// Handle --flag=path forms (e.g., --file=/etc/hosts, -f=/path)
+		if strings.HasPrefix(a, "-") {
+			if _, val, ok := strings.Cut(a, "="); ok && val != "" {
+				addCand(val)
+			}
+			continue
+		}
+		addCand(a)
+	}
+	for _, r := range parsedRedirs {
+		if r.Target != "" {
+			addCand(r.Target)
+		}
+	}
+	if cmd.SourceTarget != "" {
+		addCand(cmd.SourceTarget)
+	}
+
+	return cmd
+}
+
+func unwrapPrefix(rawName, baseName string, args []string) (string, string, []string) {
+	for len(args) > 0 {
+		switch baseName {
+		case "sudo", "command", "builtin", "exec", "nohup":
+			i := 0
+			for i < len(args) && strings.HasPrefix(args[i], "-") {
+				// Skip option values for common sudo flags (-u user, -g group, -C num)
+				if baseName == "sudo" && (args[i] == "-u" || args[i] == "-g" || args[i] == "-C" || args[i] == "-h") && i+1 < len(args) {
+					i += 2
+					continue
+				}
+				i++
+			}
+			if i >= len(args) {
+				return rawName, baseName, args
+			}
+			rawName = args[i]
+			baseName = filepath.Base(rawName)
+			args = args[i+1:]
+		case "env":
+			i := 0
+			for i < len(args) {
+				if strings.HasPrefix(args[i], "-") {
+					if (args[i] == "-u" || args[i] == "-C") && i+1 < len(args) {
+						i += 2
+						continue
+					}
+					i++
+					continue
+				}
+				if strings.Contains(args[i], "=") && !strings.HasPrefix(args[i], "/") && !strings.HasPrefix(args[i], ".") {
+					i++
+					continue
+				}
+				break
+			}
+			if i >= len(args) {
+				return rawName, baseName, args
+			}
+			rawName = args[i]
+			baseName = filepath.Base(rawName)
+			args = args[i+1:]
+		default:
+			return rawName, baseName, args
+		}
+	}
+	return rawName, baseName, args
+}
+
+func stripProseArgs(baseName string, args []string) []string {
+	flags, ok := proseFlags[baseName]
+	if !ok {
+		return slices.Clone(args)
+	}
+	out := make([]string, 0, len(args))
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		if flags[a] {
+			out = append(out, a)
+			// Skip the prose value argument
+			i++
+			continue
+		}
+		// Handle --message=... / --body=... / -m...
+		matched := false
+		for f := range flags {
+			if strings.HasPrefix(a, f+"=") {
+				out = append(out, f)
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			out = append(out, a)
+		}
+	}
+	return out
+}
+
+func extractRedirects(redirs []*syntax.Redirect, cwd string) []Redirect {
+	out := make([]Redirect, 0, len(redirs))
+	for _, r := range redirs {
+		if r == nil {
+			continue
+		}
+		target := ""
+		if r.Word != nil {
+			target = wordString(r.Word)
+		}
+		// Ignore heredoc delimiters (<<EOF) as filesystem paths.
+		if r.Op == syntax.Hdoc || r.Op == syntax.DashHdoc || r.Op == syntax.WordHdoc {
+			target = ""
+		}
+		if target != "" {
+			target = resolveCandidate(cwd, target)
+		}
+		out = append(out, Redirect{
+			Op:     r.Op.String(),
+			Target: target,
+		})
+	}
+	return out
+}
+
+func hasSymlinkFlag(args []string) bool {
+	for _, a := range args {
+		if a == "--" {
+			break
+		}
+		if a == "--symbolic" {
+			return true
+		}
+		if strings.HasPrefix(a, "-") && !strings.HasPrefix(a, "--") && strings.ContainsRune(a[1:], 's') {
+			return true
+		}
+	}
+	return false
+}
+
+// parseGitArgs extracts the git subcommand, effective repo dir (honoring -C), subcommand flags, and positional args.
+func parseGitArgs(args []string, cwd string) (op, dir string, flags, posArgs []string) {
+	dir = cwd
+	i := 0
+	for i < len(args) {
+		a := args[i]
+		if a == "-C" && i+1 < len(args) {
+			dir = resolveCandidate(dir, args[i+1])
+			i += 2
+			continue
+		}
+		if strings.HasPrefix(a, "-C") && len(a) > 2 {
+			dir = resolveCandidate(dir, a[2:])
+			i++
+			continue
+		}
+		// Global git flags that take a separate value
+		if (a == "-c" || a == "--git-dir" || a == "--work-tree" || a == "--namespace" || a == "--config-env") && i+1 < len(args) {
+			i += 2
+			continue
+		}
+		if strings.HasPrefix(a, "-") {
+			i++
+			continue
+		}
+		op = a
+		i++
+		break
+	}
+	if op == "" {
+		return "", dir, nil, nil
+	}
+
+	// Parse subcommand flags and positional arguments, skipping prose values (-m / --message).
+	afterDoubleDash := false
+	for ; i < len(args); i++ {
+		a := args[i]
+		if !afterDoubleDash && a == "--" {
+			afterDoubleDash = true
+			continue
+		}
+		if !afterDoubleDash && strings.HasPrefix(a, "-") {
+			flags = append(flags, a)
+			if (a == "-m" || a == "--message" || a == "-F" || a == "--file" || a == "--author") && i+1 < len(args) {
+				i++
+			}
+			continue
+		}
+		posArgs = append(posArgs, a)
+	}
+	return op, dir, flags, posArgs
+}
+
+func applyCD(cwd string, args []string) string {
+	target := ""
+	for _, a := range args {
+		if a == "--" || a == "-L" || a == "-P" {
+			continue
+		}
+		target = a
+		break
+	}
+	if target == "" {
+		if home, err := os.UserHomeDir(); err == nil {
+			return home
+		}
+		return cwd
+	}
+	if target == "-" {
+		return cwd
+	}
+	return resolveCandidate(cwd, target)
+}
+
+func resolveCandidate(cwd, raw string) string {
+	if raw == "" {
+		return ""
+	}
+	p := raw
+	if p == "~" || strings.HasPrefix(p, "~/") {
+		if home, err := os.UserHomeDir(); err == nil {
+			if p == "~" {
+				p = home
+			} else {
+				p = filepath.Join(home, p[2:])
+			}
+		}
+	}
+	if !filepath.IsAbs(p) && cwd != "" {
+		p = filepath.Join(cwd, p)
+	}
+	p = filepath.Clean(p)
+	if resolved, err := evalSymlinksBestEffort(p); err == nil && resolved != "" {
+		return resolved
+	}
+	return p
+}
+
+// evalSymlinksBestEffort resolves symlinks for existing paths or the deepest existing ancestor.
+func evalSymlinksBestEffort(path string) (string, error) {
+	if resolved, err := filepath.EvalSymlinks(path); err == nil {
+		return resolved, nil
+	}
+	var tail []string
+	cur := path
+	for {
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return path, nil
+		}
+		tail = append(tail, filepath.Base(cur))
+		cur = parent
+		if resolved, err := filepath.EvalSymlinks(cur); err == nil {
+			slices.Reverse(tail)
+			return filepath.Join(append([]string{resolved}, tail...)...), nil
+		}
+	}
+}
+
+// wordString renders a syntax.Word to its unquoted string value where literal,
+// falling back to the syntax printer for dynamic expansions.
+func wordString(w *syntax.Word) string {
+	if w == nil {
+		return ""
+	}
+	var b strings.Builder
+	for _, part := range w.Parts {
+		switch p := part.(type) {
+		case *syntax.Lit:
+			b.WriteString(p.Value)
+		case *syntax.SglQuoted:
+			b.WriteString(p.Value)
+		case *syntax.DblQuoted:
+			for _, dp := range p.Parts {
+				if lit, ok := dp.(*syntax.Lit); ok {
+					b.WriteString(lit.Value)
+				} else {
+					b.WriteString(printNode(dp))
+				}
+			}
+		default:
+			b.WriteString(printNode(p))
+		}
+	}
+	return b.String()
+}
+
+func printNode(n syntax.Node) string {
+	var buf bytes.Buffer
+	_ = syntax.NewPrinter().Print(&buf, n)
+	return buf.String()
+}
