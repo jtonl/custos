@@ -187,7 +187,7 @@ func Default() Config {
 			AskThresholdTokens:      180000,
 			AskThreshold5hPct:       0,
 			AskTurnCalls:            25,
-			AskMessage:              "Deny this call and run /clear (with hooker carry-over) or hand off to a fresh session",
+			AskMessage:              "Deny this call and run /clear, compact context, or hand off to a fresh session",
 			BlockPolling:            true,
 			PollingMinContextTokens: 100000,
 			PollingMaxStreak:        3,
