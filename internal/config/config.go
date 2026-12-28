@@ -16,11 +16,13 @@ type Config struct {
 	EgressGuard     EgressGuardConfig     `json:"egress_guard"`
 }
 
-// EgressGuardConfig prevents private patterns from leaking into repositories not owned by OwnOwners.
+// EgressGuardConfig prevents private patterns from leaking into repositories not owned by OwnOwners
+// or explicitly marked as public in PublicRepos (owner/repo).
 type EgressGuardConfig struct {
 	Enabled         bool     `json:"enabled"`
 	Message         string   `json:"message"`
 	OwnOwners       []string `json:"own_owners"`
+	PublicRepos     []string `json:"public_repos"`
 	PrivatePatterns []string `json:"private_patterns"`
 }
 
@@ -166,6 +168,7 @@ func Default() Config {
 			Enabled:         false,
 			Message:         "Private reference blocked from entering a repository outside own_owners",
 			OwnOwners:       []string{},
+			PublicRepos:     []string{},
 			PrivatePatterns: []string{},
 		},
 	}
