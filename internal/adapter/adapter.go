@@ -15,7 +15,9 @@ type Format string
 
 const (
 	FormatClaude      Format = "claude"
+	FormatCodex       Format = "codex"
 	FormatAntigravity Format = "antigravity"
+	FormatCopilot     Format = "copilot"
 	FormatGeneric     Format = "generic"
 )
 
@@ -24,19 +26,23 @@ func ParseFormat(s string) (Format, error) {
 	switch Format(strings.ToLower(strings.TrimSpace(s))) {
 	case "", FormatClaude:
 		return FormatClaude, nil
+	case FormatCodex:
+		return FormatCodex, nil
 	case FormatAntigravity:
 		return FormatAntigravity, nil
+	case FormatCopilot:
+		return FormatCopilot, nil
 	case FormatGeneric:
 		return FormatGeneric, nil
 	default:
-		return "", fmt.Errorf("unsupported format %q (want claude, antigravity, or generic)", s)
+		return "", fmt.Errorf("unsupported format %q (want claude, codex, antigravity, copilot, or generic)", s)
 	}
 }
 
 // ParseEvent decodes a raw stdin JSON payload into a normalized preprocess.Event.
 func ParseEvent(format Format, raw []byte) (preprocess.Event, error) {
 	switch format {
-	case FormatClaude, FormatGeneric:
+	case FormatClaude, FormatCodex, FormatGeneric:
 		var ev preprocess.Event
 		if err := json.Unmarshal(raw, &ev); err != nil {
 			return preprocess.Event{}, fmt.Errorf("parse %s event: %w", format, err)
@@ -53,8 +59,10 @@ func ParseEvent(format Format, raw []byte) (preprocess.Event, error) {
 		var payload struct {
 			HookEventName  string   `json:"hookEventName"`
 			CWD            string   `json:"cwd"`
+			SessionID      string   `json:"sessionId"`
 			WorkspacePaths []string `json:"workspacePaths"`
 			ToolCall       struct {
+				ID   string         `json:"id"`
 				Name string         `json:"name"`
 				Args map[string]any `json:"args"`
 			} `json:"toolCall"`
@@ -75,11 +83,128 @@ func ParseEvent(format Format, raw []byte) (preprocess.Event, error) {
 			HookEventName: evName,
 			ToolName:      toolName,
 			CWD:           cwd,
+			SessionID:     payload.SessionID,
+			ToolUseID:     payload.ToolCall.ID,
 			ToolInput:     toolInput,
 		}, nil
 
+	case FormatCopilot:
+		return parseCopilotEvent(raw)
+
 	default:
 		return preprocess.Event{}, fmt.Errorf("unsupported format %q", format)
+	}
+}
+
+func parseCopilotEvent(raw []byte) (preprocess.Event, error) {
+	var payload struct {
+		HookEventName string          `json:"hook_event_name"`
+		EventName     string          `json:"event"`
+		CWD           string          `json:"cwd"`
+		SessionID     string          `json:"session_id"`
+		SessionIDCC   string          `json:"sessionId"`
+		ToolUseID     string          `json:"tool_use_id"`
+		ToolCallID    string          `json:"toolCallId"`
+		ToolName      string          `json:"toolName"`
+		ToolNameSnake string          `json:"tool_name"`
+		ToolArgs      json.RawMessage `json:"toolArgs"`
+		ToolInput     map[string]any  `json:"tool_input"`
+	}
+	if err := json.Unmarshal(raw, &payload); err != nil {
+		return preprocess.Event{}, fmt.Errorf("parse copilot event: %w", err)
+	}
+
+	evName := payload.HookEventName
+	if evName == "" {
+		evName = payload.EventName
+	}
+	if evName == "" || strings.EqualFold(evName, "preToolUse") {
+		evName = "PreToolUse"
+	}
+
+	rawTool := payload.ToolName
+	if rawTool == "" {
+		rawTool = payload.ToolNameSnake
+	}
+
+	rawArgs := payload.ToolInput
+	if len(payload.ToolArgs) > 0 && rawArgs == nil {
+		// Copilot sends toolArgs either as a JSON-encoded string or directly as a JSON object.
+		var asStr string
+		if err := json.Unmarshal(payload.ToolArgs, &asStr); err == nil {
+			_ = json.Unmarshal([]byte(asStr), &rawArgs)
+		} else {
+			_ = json.Unmarshal(payload.ToolArgs, &rawArgs)
+		}
+	}
+
+	sessID := payload.SessionID
+	if sessID == "" {
+		sessID = payload.SessionIDCC
+	}
+	toolUseID := payload.ToolUseID
+	if toolUseID == "" {
+		toolUseID = payload.ToolCallID
+	}
+
+	toolName, toolInput := mapCopilotTool(rawTool, rawArgs)
+	return preprocess.Event{
+		HookEventName: evName,
+		ToolName:      toolName,
+		CWD:           payload.CWD,
+		SessionID:     sessID,
+		ToolUseID:     toolUseID,
+		ToolInput:     toolInput,
+	}, nil
+}
+
+func mapCopilotTool(name string, args map[string]any) (string, map[string]any) {
+	out := map[string]any{}
+	if args == nil {
+		args = map[string]any{}
+	}
+	switch strings.ToLower(name) {
+	case "bash", "shell", "run_in_terminal":
+		if cmd, ok := firstString(args, "command", "cmd", "script"); ok {
+			out["command"] = cmd
+		}
+		return "Bash", out
+	case "view", "read", "read_file":
+		if p, ok := firstString(args, "path", "file_path", "filePath"); ok {
+			out["file_path"] = p
+		}
+		return "Read", out
+	case "create", "write", "write_file":
+		if p, ok := firstString(args, "path", "file_path", "filePath"); ok {
+			out["file_path"] = p
+		}
+		if c, ok := firstString(args, "file_text", "content"); ok {
+			out["content"] = c
+		}
+		return "Write", out
+	case "edit", "str_replace_editor", "replace_string_in_file":
+		if p, ok := firstString(args, "path", "file_path", "filePath"); ok {
+			out["file_path"] = p
+		}
+		if s, ok := firstString(args, "old_str", "old_string", "oldString"); ok {
+			out["old_string"] = s
+		}
+		if r, ok := firstString(args, "new_str", "new_string", "newString"); ok {
+			out["new_string"] = r
+		}
+		return "Edit", out
+	case "grep", "grep_search":
+		if p, ok := firstString(args, "path", "file_path"); ok {
+			out["path"] = p
+		}
+		return "Grep", out
+	case "glob", "file_search":
+		if p, ok := firstString(args, "pattern", "path"); ok {
+			out["pattern"] = p
+		}
+		return "Glob", out
+	default:
+		return name, args
 	}
 }
 
@@ -169,7 +294,7 @@ func RenderVerdict(format Format, eventName string, v engine.Verdict) ([]byte, i
 		}
 		return b, 0, nil
 
-	case FormatClaude:
+	case FormatClaude, FormatCodex:
 		if v.Action == "allow" {
 			return nil, 0, nil
 		}
@@ -183,6 +308,24 @@ func RenderVerdict(format Format, eventName string, v engine.Verdict) ([]byte, i
 				"permissionDecision":       perm,
 				"permissionDecisionReason": formatReasons(v.Decisions),
 			},
+		}
+		b, err := json.Marshal(resp)
+		if err != nil {
+			return nil, 2, err
+		}
+		return append(b, '\n'), 0, nil
+
+	case FormatCopilot:
+		if v.Action == "allow" {
+			return nil, 0, nil
+		}
+		perm := "deny"
+		if v.Action == "ask" {
+			perm = "ask"
+		}
+		resp := map[string]any{
+			"permissionDecision":       perm,
+			"permissionDecisionReason": formatReasons(v.Decisions),
 		}
 		b, err := json.Marshal(resp)
 		if err != nil {

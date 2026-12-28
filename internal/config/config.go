@@ -14,6 +14,14 @@ type Config struct {
 	PolicyLockdown  PolicyLockdownConfig  `json:"policy_lockdown"`
 	GitGuard        GitGuardConfig        `json:"git_guard"`
 	EgressGuard     EgressGuardConfig     `json:"egress_guard"`
+	AuditLog        AuditLogConfig        `json:"audit_log"`
+}
+
+// AuditLogConfig controls optional local JSONL audit logging.
+type AuditLogConfig struct {
+	Enabled bool   `json:"enabled"`
+	Path    string `json:"path"`
+	Mode    string `json:"mode"` // "blocks" (default) or "all"
 }
 
 // EgressGuardConfig prevents private patterns from leaking into repositories not owned by OwnOwners.
@@ -167,6 +175,11 @@ func Default() Config {
 			Message:         "Private reference blocked from entering a repository outside own_owners",
 			OwnOwners:       []string{},
 			PrivatePatterns: []string{},
+		},
+		AuditLog: AuditLogConfig{
+			Enabled: false,
+			Path:    "~/.local/state/custos/audit.jsonl",
+			Mode:    "blocks",
 		},
 	}
 }
