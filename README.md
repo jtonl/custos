@@ -40,7 +40,9 @@ All built-in policies are data-driven via JSON configuration (`custos config ini
 | `CUSTOS-GIT-001` | `git_guard` | `halt` | Blocks direct `git commit`, `git merge`, and `git push` on protected branches (`main`, `master`) and explicit refspec pushes to protected branches. |
 | `CUSTOS-GIT-002` | `git_guard` | `deny` | Blocks `--no-verify` (and `-n` on `git commit`) from parsed git argv, never false-flagging commit message text. |
 | `CUSTOS-GIT-003` | `git_guard` | `deny` | Blocks `git add` / `git commit` targeting credential files or raw session transcripts (`*.jsonl`, `*session*.md`). |
-| `CUSTOS-EGRESS-001` | `egress_guard` | `deny` *(opt-in)* | Blocks private patterns from entering file writes, commits, staged diffs, or `gh` PR/issue payloads targeting repositories outside `own_owners`. |
+| `CUSTOS-EGRESS-001` | `egress_guard` | `deny` *(opt-in)* | Blocks private patterns from entering file writes, commits, staged diffs, or `gh` PR/issue payloads targeting external repositories or repos listed in `public_repos`. |
+| `CUSTOS-CTX-001` | `context_guard` | `ask` *(opt-in)* | Pauses tool loops when cumulative turn input tokens exceed a dynamic headroom-scaled budget, or when single-call context, window percentage, 5h quota, or turn call count crosses configured limits. |
+| `CUSTOS-POLL-001` | `context_guard` | `deny` *(opt-in)* | Blocks repeated polling calls (`write_stdin`, `sleep`, `ps`, `watch`, `tail -f`) when context exceeds `polling_min_context_tokens`. |
 
 ## Usage
 
@@ -143,6 +145,7 @@ custos check --config .custos/config.json --policy-dir .custos/policies
 - [Architecture](docs/architecture.md)
 - [Policy Configuration & Authoring](docs/policies.md)
 - [Cross-Repository Egress Guard](docs/egress-guard.md)
+- [Context & Polling Guard](docs/context-guard.md)
 
 ## License
 
