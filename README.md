@@ -40,6 +40,7 @@ All built-in policies are data-driven via JSON configuration (`custos config ini
 | `CUSTOS-GIT-001` | `git_guard` | `halt` | Blocks direct `git commit`, `git merge`, and `git push` on protected branches (`main`, `master`) and explicit refspec pushes to protected branches. |
 | `CUSTOS-GIT-002` | `git_guard` | `deny` | Blocks `--no-verify` (and `-n` on `git commit`) from parsed git argv, never false-flagging commit message text. |
 | `CUSTOS-GIT-003` | `git_guard` | `deny` | Blocks `git add` / `git commit` targeting credential files or raw session transcripts (`*.jsonl`, `*session*.md`). |
+| `CUSTOS-EGRESS-001` | `egress_guard` | `deny` *(opt-in)* | Blocks private patterns from entering file writes, commits, staged diffs, or `gh` PR/issue payloads targeting repositories outside `own_owners`. |
 
 ## Usage
 

@@ -13,6 +13,15 @@ type Config struct {
 	ProtectedPaths  ProtectedPathsConfig  `json:"protected_paths"`
 	PolicyLockdown  PolicyLockdownConfig  `json:"policy_lockdown"`
 	GitGuard        GitGuardConfig        `json:"git_guard"`
+	EgressGuard     EgressGuardConfig     `json:"egress_guard"`
+}
+
+// EgressGuardConfig prevents private patterns from leaking into repositories not owned by OwnOwners.
+type EgressGuardConfig struct {
+	Enabled         bool     `json:"enabled"`
+	Message         string   `json:"message"`
+	OwnOwners       []string `json:"own_owners"`
+	PrivatePatterns []string `json:"private_patterns"`
 }
 
 // CredentialGuardConfig controls credential-file lockdown and no-source rules.
@@ -152,6 +161,12 @@ func Default() Config {
 				"*-local-command-*.txt",
 			},
 			TranscriptCommitMessage: "Staging or committing credential files or raw session transcripts is blocked by policy",
+		},
+		EgressGuard: EgressGuardConfig{
+			Enabled:         false,
+			Message:         "Private reference blocked from entering a repository outside own_owners",
+			OwnOwners:       []string{},
+			PrivatePatterns: []string{},
 		},
 	}
 }
