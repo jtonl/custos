@@ -82,6 +82,38 @@ func TestReadTranscriptMetricsClaude(t *testing.T) {
 	}
 }
 
+func TestReadTranscriptMetricsAntigravity(t *testing.T) {
+	dir := t.TempDir()
+	p := filepath.Join(dir, "transcript.jsonl")
+	lines := []string{
+		`{"step_index":0,"source":"USER_EXPLICIT","type":"USER_INPUT","status":"DONE","content":"Check worker"}`,
+		`{"step_index":1,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","model":"gemini-4-neon-medium","input_tokens":5193,"cache_read_tokens":180000,"output_tokens":200,"tool_calls":[{"name":"run_command","args":{"CommandLine":"ps aux | grep worker"}}]}`,
+		`{"step_index":2,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","model":"gemini-4-neon-medium","input_tokens":2100,"cache_read_tokens":185000,"output_tokens":150,"tool_calls":[{"name":"run_command","args":{"CommandLine":"sleep 10"}}]}`,
+	}
+	if err := os.WriteFile(p, []byte(strings.Join(lines, "\n")+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	ev := Event{
+		HookEventName:  "PreToolUse",
+		ToolName:       "Bash",
+		CWD:            dir,
+		TranscriptPath: p,
+		ToolInput:      map[string]any{"command": "ps -eo pid,comm"},
+	}
+	in := Build(context.Background(), ev, config.Default())
+
+	if in.Signals.ContextTokens != 187100 {
+		t.Fatalf("ContextTokens = %d, want 187100", in.Signals.ContextTokens)
+	}
+	if in.Signals.TurnToolCalls != 2 {
+		t.Fatalf("TurnToolCalls = %d, want 2", in.Signals.TurnToolCalls)
+	}
+	if !in.Signals.IsPollingCall || in.Signals.PollStreak != 3 {
+		t.Fatalf("IsPollingCall=%v PollStreak=%d, want true, 3", in.Signals.IsPollingCall, in.Signals.PollStreak)
+	}
+}
+
 func TestReadTranscriptMetricsLargeFileTail(t *testing.T) {
 	dir := t.TempDir()
 	p := filepath.Join(dir, "large.jsonl")

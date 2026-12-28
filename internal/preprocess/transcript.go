@@ -152,8 +152,33 @@ func readTranscriptMetrics(path string) transcriptMetrics {
 				}
 			}
 
+		case "USER_INPUT":
+			// Antigravity user turn boundary.
+			m.TurnToolCalls = 0
+			callPolls = callPolls[:0]
+
+		case "PLANNER_RESPONSE":
+			// Antigravity model response: input_tokens and cache_read_tokens are disjoint top-level fields.
+			tok := intField(obj, "input_tokens") + intField(obj, "cache_read_tokens")
+			if tok > 0 {
+				m.ContextTokens = tok
+			}
+			if toolCalls, ok := obj["tool_calls"].([]any); ok {
+				for _, item := range toolCalls {
+					tc, ok := item.(map[string]any)
+					if !ok {
+						continue
+					}
+					m.TurnToolCalls++
+					name, _ := tc["name"].(string)
+					args, _ := tc["args"].(map[string]any)
+					cmd, _ := args["CommandLine"].(string)
+					callPolls = append(callPolls, isRawCallPolling(name, cmd))
+				}
+			}
+
 		default:
-			// Antigravity or generic usage record fallback.
+			// Generic usage record fallback.
 			for _, key := range []string{"usage", "tokenUsage"} {
 				if usage, ok := obj[key].(map[string]any); ok {
 					tok := intField(usage, "input_tokens") + intField(usage, "inputTokens") +
