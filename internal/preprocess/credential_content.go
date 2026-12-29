@@ -19,19 +19,21 @@ type ContentHit struct {
 }
 
 // secretDetectors match formats that identify a secret on sight. Formats that need a guess, such
-// as high-entropy strings, are left out so that a hit is rarely wrong.
+// as high-entropy strings, are left out so that a hit is rarely wrong. A detector runs only when
+// one of its marks is present, which keeps large ordinary content cheap.
 var secretDetectors = []struct {
-	name string
-	re   *regexp.Regexp
+	name  string
+	marks []string
+	re    *regexp.Regexp
 }{
-	{"private_key", regexp.MustCompile(`-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----`)},
-	{"aws_access_key_id", regexp.MustCompile(`\b(?:AKIA|ASIA)[A-Z0-9]{16}\b`)},
-	{"github_token", regexp.MustCompile(`\b(?:gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{50,})\b`)},
-	{"slack_token", regexp.MustCompile(`\bxox[abprs]-[A-Za-z0-9-]{20,}\b`)},
-	{"anthropic_api_key", regexp.MustCompile(`\bsk-ant-[A-Za-z0-9_-]{24,}`)},
-	{"openai_api_key", regexp.MustCompile(`\bsk-(?:proj-)?[A-Za-z0-9]{20}[A-Za-z0-9_-]{20,}`)},
-	{"stripe_live_key", regexp.MustCompile(`\b[sr]k_live_[A-Za-z0-9]{20,}\b`)},
-	{"google_api_key", regexp.MustCompile(`\bAIza[0-9A-Za-z_-]{35}\b`)},
+	{"private_key", []string{"PRIVATE KEY"}, regexp.MustCompile(`-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----`)},
+	{"aws_access_key_id", []string{"AKIA", "ASIA"}, regexp.MustCompile(`\b(?:AKIA|ASIA)[A-Z0-9]{16}\b`)},
+	{"github_token", []string{"ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_"}, regexp.MustCompile(`\b(?:gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{50,})\b`)},
+	{"slack_token", []string{"xoxa-", "xoxb-", "xoxp-", "xoxr-", "xoxs-"}, regexp.MustCompile(`\bxox[abprs]-[A-Za-z0-9-]{20,}\b`)},
+	{"anthropic_api_key", []string{"sk-ant-"}, regexp.MustCompile(`\bsk-ant-[A-Za-z0-9_-]{24,}`)},
+	{"openai_api_key", []string{"sk-"}, regexp.MustCompile(`\bsk-(?:proj-)?[A-Za-z0-9]{20}[A-Za-z0-9_-]{20,}`)},
+	{"stripe_live_key", []string{"sk_live_", "rk_live_"}, regexp.MustCompile(`\b[sr]k_live_[A-Za-z0-9]{20,}\b`)},
+	{"google_api_key", []string{"AIza"}, regexp.MustCompile(`\bAIza[0-9A-Za-z_-]{35}\b`)},
 }
 
 const maxContentBytes = 512 * 1024
@@ -43,6 +45,9 @@ func scanSecrets(text string) []string {
 	}
 	var out []string
 	for _, d := range secretDetectors {
+		if !slices.ContainsFunc(d.marks, func(mark string) bool { return strings.Contains(text, mark) }) {
+			continue
+		}
 		for _, m := range d.re.FindAllString(text, 8) {
 			// Vendors document these placeholders; they are not secrets.
 			if strings.Contains(m, "EXAMPLE") {
