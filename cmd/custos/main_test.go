@@ -41,8 +41,11 @@ func TestCLIEvalAndFailClosed(t *testing.T) {
 		if err := json.Unmarshal(out.Bytes(), &resp); err != nil {
 			t.Fatalf("invalid output JSON %q: %v", out.String(), err)
 		}
-		if resp["permissionDecision"] != "deny" {
-			t.Fatalf("expected deny, got %+v", resp)
+		if resp["decision"] != "deny" {
+			t.Fatalf("expected decision=deny, got %+v", resp)
+		}
+		if reason, _ := resp["reason"].(string); reason == "" {
+			t.Fatalf("expected non-empty reason, got %+v", resp)
 		}
 	})
 

@@ -533,13 +533,13 @@ func RenderVerdict(format Format, eventName string, v engine.Verdict) ([]byte, i
 		if eventName != "PreToolUse" || v.Action == "allow" {
 			return []byte("{}\n"), 0, nil
 		}
-		perm := "deny"
+		decision := "deny"
 		if v.Action == "ask" {
-			perm = "ask"
+			decision = "force_ask"
 		}
 		resp := map[string]any{
-			"permissionDecision":       perm,
-			"permissionDecisionReason": formatReasons(v.Decisions),
+			"decision": decision,
+			"reason":   formatReasons(v.Decisions),
 		}
 		b, err := json.Marshal(resp)
 		if err != nil {

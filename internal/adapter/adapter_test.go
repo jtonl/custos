@@ -145,3 +145,53 @@ func TestRenderVerdictCodex(t *testing.T) {
 		t.Fatalf("permissionDecision = %q, want ask", resp.HookSpecificOutput.PermissionDecision)
 	}
 }
+
+func TestRenderVerdictAntigravity(t *testing.T) {
+	out, code, err := RenderVerdict(FormatAntigravity, "PreToolUse", engine.Verdict{Action: "allow"})
+	if err != nil || code != 0 || string(out) != "{}\n" {
+		t.Fatalf("allow: out=%q code=%d err=%v", string(out), code, err)
+	}
+
+	out, code, err = RenderVerdict(FormatAntigravity, "PostToolUse", engine.Verdict{Action: "deny"})
+	if err != nil || code != 0 || string(out) != "{}\n" {
+		t.Fatalf("non-PreToolUse: out=%q code=%d err=%v", string(out), code, err)
+	}
+
+	tests := []struct {
+		name         string
+		action       string
+		wantDecision string
+	}{
+		{name: "deny maps to deny", action: "deny", wantDecision: "deny"},
+		{name: "halt maps to deny", action: "halt", wantDecision: "deny"},
+		{name: "ask maps to force_ask", action: "ask", wantDecision: "force_ask"},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			out, code, err := RenderVerdict(FormatAntigravity, "PreToolUse", engine.Verdict{
+				Action: tc.action,
+				Decisions: []engine.Decision{{
+					RuleID: "CUSTOS-TEST-001",
+					Reason: "Policy triggered",
+				}},
+			})
+			if err != nil || code != 0 {
+				t.Fatalf("RenderVerdict(%s): code=%d err=%v", tc.action, code, err)
+			}
+			var resp map[string]any
+			if err := json.Unmarshal(out, &resp); err != nil {
+				t.Fatalf("unmarshal verdict %q: %v", string(out), err)
+			}
+			if resp["decision"] != tc.wantDecision {
+				t.Fatalf("decision = %v, want %q (full=%+v)", resp["decision"], tc.wantDecision, resp)
+			}
+			if resp["reason"] != "[CUSTOS-TEST-001] Policy triggered" {
+				t.Fatalf("reason = %v, want formatted reason", resp["reason"])
+			}
+			if _, hasLegacy := resp["permissionDecision"]; hasLegacy {
+				t.Fatalf("unexpected permissionDecision key in antigravity output: %+v", resp)
+			}
+		})
+	}
+}
