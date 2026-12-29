@@ -15,7 +15,20 @@ type Config struct {
 	GitGuard        GitGuardConfig        `json:"git_guard"`
 	EgressGuard     EgressGuardConfig     `json:"egress_guard"`
 	ContextGuard    ContextGuardConfig    `json:"context_guard"`
+	WorkerGuard     WorkerGuardConfig     `json:"worker_guard"`
 	AuditLog        AuditLogConfig        `json:"audit_log"`
+}
+
+// WorkerGuardConfig controls the opt-in boundaries for delegated workers. The rules apply only when
+// Enabled is true and the hook process has CUSTOS_WORKER_MODE=1.
+type WorkerGuardConfig struct {
+	Enabled                  bool                `json:"enabled"`
+	ExtraWriteRoots          []string            `json:"extra_write_roots"`
+	ProtectedWorktreePaths   []string            `json:"protected_worktree_paths"`
+	BlockedDeploySubcommands map[string][]string `json:"blocked_deploy_subcommands"`
+	AllowedDeploySubcommands map[string][]string `json:"allowed_deploy_subcommands"`
+	ProtectedBranches        []string            `json:"protected_branches"`
+	BlockedHarnesses         []string            `json:"blocked_harnesses"`
 }
 
 // ContextGuardConfig controls opt-in context-bloat and polling-loop circuit breakers.
@@ -54,16 +67,16 @@ type EgressGuardConfig struct {
 
 // CredentialGuardConfig controls credential-file lockdown and no-source rules.
 type CredentialGuardConfig struct {
-	Enabled                 bool     `json:"enabled"`
-	Action                  string   `json:"action"` // "deny" or "halt"
-	Message                 string   `json:"message"`
-	FilePatterns            []string `json:"file_patterns"`
-	DirectoryPatterns       []string `json:"directory_patterns"`
-	AllowSuffixes           []string `json:"allow_suffixes"`
-	AllowHelperCommands     []string `json:"allow_helper_commands"`
-	BlockSourceEnv          bool     `json:"block_source_env"`
-	SourceAllowPatterns     []string `json:"source_allow_patterns"`
-	SourceBlockMessage      string   `json:"source_block_message"`
+	Enabled             bool     `json:"enabled"`
+	Action              string   `json:"action"` // "deny" or "halt"
+	Message             string   `json:"message"`
+	FilePatterns        []string `json:"file_patterns"`
+	DirectoryPatterns   []string `json:"directory_patterns"`
+	AllowSuffixes       []string `json:"allow_suffixes"`
+	AllowHelperCommands []string `json:"allow_helper_commands"`
+	BlockSourceEnv      bool     `json:"block_source_env"`
+	SourceAllowPatterns []string `json:"source_allow_patterns"`
+	SourceBlockMessage  string   `json:"source_block_message"`
 }
 
 // ProtectedPathsConfig blocks modifications to system paths while permitting reads.
@@ -82,14 +95,14 @@ type PolicyLockdownConfig struct {
 
 // GitGuardConfig controls branch protection, hook-bypass checks, and secret/transcript commit guards.
 type GitGuardConfig struct {
-	Enabled                   bool     `json:"enabled"`
-	ProtectedBranches         []string `json:"protected_branches"`
-	ProtectedBranchMessage    string   `json:"protected_branch_message"`
-	BlockNoVerify             bool     `json:"block_no_verify"`
-	NoVerifyMessage           string   `json:"no_verify_message"`
-	BlockTranscriptCommits    bool     `json:"block_transcript_commits"`
-	TranscriptPatterns        []string `json:"transcript_patterns"`
-	TranscriptCommitMessage   string   `json:"transcript_commit_message"`
+	Enabled                 bool     `json:"enabled"`
+	ProtectedBranches       []string `json:"protected_branches"`
+	ProtectedBranchMessage  string   `json:"protected_branch_message"`
+	BlockNoVerify           bool     `json:"block_no_verify"`
+	NoVerifyMessage         string   `json:"no_verify_message"`
+	BlockTranscriptCommits  bool     `json:"block_transcript_commits"`
+	TranscriptPatterns      []string `json:"transcript_patterns"`
+	TranscriptCommitMessage string   `json:"transcript_commit_message"`
 }
 
 // Default returns the built-in default configuration.
@@ -211,6 +224,38 @@ func Default() Config {
 			PollingMinContextTokens: 100000,
 			PollingMaxStreak:        3,
 			PollingMessage:          "Stop polling in a heavy context; yield the turn or submit detached work via a runner",
+		},
+		WorkerGuard: WorkerGuardConfig{
+			Enabled:         false,
+			ExtraWriteRoots: []string{},
+			ProtectedWorktreePaths: []string{
+				".claude/settings*.json",
+				".codex/hooks.json",
+				".codex/config.toml",
+				".gemini/settings.json",
+				".gemini/hooks.json",
+				".agents/hooks.json",
+				".agents/hooks/**",
+			},
+			BlockedDeploySubcommands: map[string][]string{
+				"railway":   {"up", "deploy", "redeploy", "variables", "service", "domain", "delete"},
+				"terraform": {"apply", "destroy", "import", "state"},
+				"kubectl":   {"apply", "delete", "patch", "replace", "edit", "scale", "rollout"},
+				"helm":      {"install", "upgrade", "uninstall", "rollback"},
+				"docker":    {"push", "login"},
+				"gh":        {"workflow run", "release create"},
+				"aws":       {"*"},
+				"gcloud":    {"*"},
+				"az":        {"*"},
+				"systemctl": {"*"},
+			},
+			AllowedDeploySubcommands: map[string][]string{
+				"aws":    {"sts get-caller-identity", "s3 ls"},
+				"gcloud": {"config list", "auth list"},
+				"az":     {"account show"},
+			},
+			ProtectedBranches: []string{"main", "master"},
+			BlockedHarnesses:  []string{"claude", "codex", "agy", "copilot"},
 		},
 		AuditLog: AuditLogConfig{
 			Enabled: false,

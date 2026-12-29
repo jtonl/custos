@@ -39,6 +39,23 @@ type Command struct {
 	GitFlags       []string   `json:"git_flags,omitempty"`
 	GitArgs        []string   `json:"git_args,omitempty"`
 	PathCandidates []string   `json:"path_candidates"`
+
+	// The fields below are populated only by AnalyzeWorker.
+	Assigns        []Assign `json:"assigns,omitempty"`          // VAR=val prefixes, env VAR=val, export/declare
+	Unsets         []string `json:"unsets,omitempty"`           // unset NAME, env -u NAME, export -n NAME
+	ClearsEnv      bool     `json:"clears_env,omitempty"`       // env -i
+	Wrappers       []string `json:"wrappers,omitempty"`         // transparent wrappers removed from the front
+	Dynamic        string   `json:"dynamic,omitempty"`          // why the real command cannot be determined
+	ViaXargs       bool     `json:"via_xargs,omitempty"`        // further arguments arrive on stdin
+	GitConfigKeys  []string `json:"git_config_keys,omitempty"`  // keys set with git -c / --config-env
+	GitDirOverride bool     `json:"git_dir_override,omitempty"` // git --git-dir / --work-tree
+	GitRest        []string `json:"git_rest,omitempty"`         // raw arguments after the git subcommand
+}
+
+// Assign is a variable assignment attached to a command or made by export/declare.
+type Assign struct {
+	Name  string `json:"name"`
+	Value string `json:"value"`
 }
 
 // Redirect describes a shell I/O redirection attached to a command.
