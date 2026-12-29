@@ -50,9 +50,26 @@ func isBareRepo(dir string) bool {
 	return true
 }
 
-// resolveGitBranches looks up the branch behind the git commands in a. The first one decides the
+// resolveGitBranches looks up the branch behind the git commands in a. Commands that select a
+// repository with --git-dir or GIT_DIR get their own answer; the first other command decides the
 // signals.
 func resolveGitBranches(ctx context.Context, a *shell.Analysis, s *Signals) {
+	for _, cmd := range a.Commands {
+		repo := cmd.GitRepo
+		if repo == nil || (cmd.GitOp != "commit" && cmd.GitOp != "merge" && cmd.GitOp != "push") {
+			continue
+		}
+		if repo.Computed {
+			repo.BranchError = "--git-dir or GIT_DIR is computed at runtime"
+			continue
+		}
+		branch, err := gitHeadBranch(ctx, "--git-dir="+repo.Dir)
+		if err != nil {
+			repo.BranchError = err.Error()
+		}
+		repo.Branch = branch
+	}
+
 	dir := findGitMutationDir(*a)
 	if dir == "" {
 		return

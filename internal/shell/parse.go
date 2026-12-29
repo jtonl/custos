@@ -35,7 +35,8 @@ type Command struct {
 	IsDestructive  bool       `json:"is_destructive"`
 	IsGit          bool       `json:"is_git"`
 	GitOp          string     `json:"git_op,omitempty"`
-	GitDir         string     `json:"git_dir,omitempty"`
+	GitDir         string     `json:"git_dir,omitempty"`  // directory git runs in, honoring -C
+	GitRepo        *GitRepo   `json:"git_repo,omitempty"` // set when --git-dir or GIT_DIR selects the repository; Analyze only
 	GitFlags       []string   `json:"git_flags,omitempty"`
 	GitArgs        []string   `json:"git_args,omitempty"`
 	PathCandidates []string   `json:"path_candidates"`
@@ -52,6 +53,16 @@ type Command struct {
 	GitRest        []string `json:"git_rest,omitempty"`         // raw arguments after the git subcommand
 	Mutates        bool     `json:"mutates,omitempty"`          // recognized as modifying files
 	Writes         []Write  `json:"writes,omitempty"`           // the locations it modifies, where known
+}
+
+// GitRepo is the repository selected by --git-dir or GIT_DIR instead of the working directory.
+type GitRepo struct {
+	Dir      string `json:"dir,omitempty"`      // canonical; empty when Computed
+	Computed bool   `json:"computed,omitempty"` // the value depends on runtime expansion
+
+	// Filled in during preprocessing. Both are empty for a detached HEAD.
+	Branch      string `json:"branch,omitempty"`
+	BranchError string `json:"branch_error,omitempty"` // why the branch is unknown
 }
 
 // Assign is a variable assignment attached to a command or made by export/declare.
@@ -330,6 +341,7 @@ func extractCall(call *syntax.CallExpr, redirs []*syntax.Redirect, cwd string) C
 	if baseName == "git" {
 		cmd.IsGit = true
 		cmd.GitOp, cmd.GitDir, cmd.GitFlags, cmd.GitArgs = parseGitArgs(args, cwd)
+		cmd.GitRepo = gitRepoOverride(call, len(args), cmd.GitDir, cwd)
 	}
 
 	// Collect canonical path candidates (resolving against cwd and ~ to avoid duplicate raw/resolved hits).
@@ -540,6 +552,65 @@ func parseGitArgs(args []string, cwd string) (op, dir string, flags, posArgs []s
 		posArgs = append(posArgs, a)
 	}
 	return op, dir, flags, posArgs
+}
+
+// gitRepoOverride returns the repository that a git call selects with --git-dir or GIT_DIR, or nil.
+// The last nArgs words of call are git's arguments, and dir is the directory git runs in.
+func gitRepoOverride(call *syntax.CallExpr, nArgs int, dir, cwd string) *GitRepo {
+	var repo *GitRepo
+	set := func(w *syntax.Word, prefix string) {
+		repo = &GitRepo{}
+		if w == nil {
+			return // empty value
+		}
+		if f := expandWord(w, cwd); len(f) == 1 && f[0].lit {
+			repo.Dir = resolveCandidate(dir, strings.TrimPrefix(f[0].s, prefix))
+		} else {
+			repo.Computed = true
+		}
+	}
+
+	text := func(w *syntax.Word) string {
+		if f := expandWord(w, cwd); len(f) == 1 && f[0].lit {
+			return f[0].s
+		}
+		return wordString(w)
+	}
+
+	for _, as := range call.Assigns {
+		if as.Name != nil && as.Name.Value == "GIT_DIR" {
+			set(as.Value, "")
+			repo.Computed = repo.Computed || as.Append
+		}
+	}
+	gitArgs := call.Args[len(call.Args)-nArgs:]
+	for _, w := range call.Args[:len(call.Args)-nArgs-1] {
+		s := text(w)
+		switch {
+		case strings.HasPrefix(s, "GIT_DIR="): // env GIT_DIR=...
+			set(w, "GIT_DIR=")
+		case repo != nil && (strings.HasPrefix(s, "-") || filepath.Base(s) == "sudo"):
+			// sudo, and options such as env -i and -u, can drop the variable again.
+			repo = &GitRepo{Computed: true}
+		}
+	}
+
+	// The option wins over the environment, and the last one wins.
+	for i := 0; i < len(gitArgs); i++ {
+		s := text(gitArgs[i])
+		switch {
+		case strings.HasPrefix(s, "--git-dir="):
+			set(gitArgs[i], "--git-dir=")
+		case s == "--git-dir" && i+1 < len(gitArgs):
+			i++
+			set(gitArgs[i], "")
+		case s == "-C" || s == "-c" || s == "--work-tree" || s == "--namespace" || s == "--config-env":
+			i++
+		case !strings.HasPrefix(s, "-"):
+			return repo
+		}
+	}
+	return repo
 }
 
 func applyCD(cwd string, args []string) string {

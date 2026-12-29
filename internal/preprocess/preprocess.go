@@ -188,10 +188,10 @@ func ResolvePath(cwd, raw string) string {
 }
 
 // findGitMutationDir returns the directory of the first git command that adds, commits, merges or
-// pushes.
+// pushes in the repository around it.
 func findGitMutationDir(a shell.Analysis) string {
 	for _, cmd := range a.Commands {
-		if !cmd.IsGit {
+		if !cmd.IsGit || cmd.GitRepo != nil {
 			continue
 		}
 		switch cmd.GitOp {

@@ -113,6 +113,77 @@ func TestGitGuardBranchLookup(t *testing.T) {
 	})
 }
 
+func TestGitGuardRepositoryOverride(t *testing.T) {
+	eng := newEngine(t)
+	cwd, onMain, onFeature := newRepo(t, "feat/cwd"), newRepo(t, "main"), newRepo(t, "feat/x")
+	cwdMain := newRepo(t, "master")
+	t.Setenv("HOME", onMain)
+
+	const halted, denied = "halt:CUSTOS-GIT-001", "deny:CUSTOS-GIT-001"
+	// @ stands for the target repository.
+	for _, tc := range []struct{ command, onMain, onFeature string }{
+		{"git --git-dir=@/.git --work-tree=@ commit -m x", halted, "allow"},
+		{"git --git-dir @/.git --work-tree @ commit -m x", halted, "allow"},
+		{`git "--git-dir=@/.git" merge other`, halted, "allow"},
+		{`git --git\-dir=@/.git commit -m x`, halted, "allow"},
+		{"git -C @ --git-dir=.git commit -m x", halted, "allow"},
+		{"git --git-dir=.git -C @ push", halted, "allow"},
+		{"GIT_DIR=@/.git git commit -m x", halted, "allow"},
+		{"GIT_DIR=@/.git GIT_WORK_TREE=@ git commit -m x", halted, "allow"},
+		{"env GIT_DIR=@/.git git commit -m x", halted, "allow"},
+		{"env -i GIT_DIR=@/.git git commit -m x", halted, "allow"},
+		{"echo $(GIT_DIR=@/.git git commit -m x)", halted, "allow"},
+		{"git add . && git --git-dir=@/.git commit -m x", halted, "allow"},
+		{"GIT_DIR=/nonexistent git --git-dir=@/.git commit -m x", halted, "allow"},
+		{"GIT_DIR=@/.git git status", "allow", "allow"},
+		// The option may drop the variable before git runs.
+		{"GIT_DIR=@/.git env -u GIT_DIR git commit -m x", denied, denied},
+		{"GIT_DIR=@/.git sudo git commit -m x", denied, denied},
+	} {
+		for repo, want := range map[string]string{onMain: tc.onMain, onFeature: tc.onFeature} {
+			command := strings.ReplaceAll(tc.command, "@", repo)
+			for _, dir := range []string{cwd, cwdMain} {
+				if dir == cwdMain && strings.HasPrefix(command, "git add") {
+					continue
+				}
+				if got := describe(evaluate(t, eng, config.Default(), bashEvent(dir, command))); got != want {
+					t.Errorf("%s: got %s, want %s", command, got, want)
+				}
+			}
+			if want == "allow" && !strings.Contains(command, "status") {
+				if got := describe(evaluateNoGit(t, eng, config.Default(), bashEvent(cwd, command))); got != denied {
+					t.Errorf("%s with failing lookups: got %s, want %s", command, got, denied)
+				}
+			}
+		}
+	}
+
+	for _, tc := range []struct{ command, want string }{
+		{`git --git-dir="$D" commit -m x`, denied},
+		{`git --git-dir $(cat dir) commit -m x`, denied},
+		{`GIT_DIR=$D git commit -m x`, denied},
+		{`GIT_DIR+=x git commit -m x`, denied},
+		{`env GIT_DIR="$D/.git" git push`, denied},
+		{"git --git-dir=/nonexistent/.git commit -m x", denied},
+		{"git --git-dir= commit -m x", denied},
+		{`git --git-dir="$HOME/.git" commit -m x`, halted},
+		{"GIT_DIR=~/.git git commit -m x", halted},
+		{`git --git-dir="$D" status`, "allow"},
+		{"git --work-tree=" + onMain + " commit -m x", "allow"},
+		{"GIT_WORK_TREE=" + onMain + " git commit -m x", "allow"},
+	} {
+		if got := describe(evaluate(t, eng, config.Default(), bashEvent(cwd, tc.command))); got != tc.want {
+			t.Errorf("%s: got %s, want %s", tc.command, got, tc.want)
+		}
+	}
+
+	disabled := config.Default()
+	disabled.GitGuard.Enabled = false
+	if got := describe(evaluate(t, eng, disabled, bashEvent(cwd, `git --git-dir="$D" commit -m x`))); got != "allow" {
+		t.Errorf("git_guard disabled: got %s", got)
+	}
+}
+
 func TestEgressGuardRepositoryLookup(t *testing.T) {
 	eng := newEngine(t)
 	enabled := config.Default()
