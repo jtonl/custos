@@ -40,6 +40,9 @@ type Command struct {
 	GitArgs        []string   `json:"git_args,omitempty"`
 	PathCandidates []string   `json:"path_candidates"`
 
+	// TrustedHelper is set by preprocess when the command is a verified credential helper.
+	TrustedHelper bool `json:"trusted_helper,omitempty"`
+
 	// The fields below are populated only by AnalyzeWorker.
 	Assigns        []Assign `json:"assigns,omitempty"`          // VAR=val prefixes, env VAR=val, export/declare
 	Unsets         []string `json:"unsets,omitempty"`           // unset NAME, env -u NAME, export -n NAME
@@ -64,6 +67,9 @@ type Assign struct {
 type Redirect struct {
 	Op     string `json:"op"`
 	Target string `json:"target"`
+
+	// Heredoc is the body of a here-document. It is never passed to the policies.
+	Heredoc string `json:"-"`
 }
 
 // proseFlags lists flags whose argument value is human prose (commit messages, PR bodies, titles)
@@ -466,9 +472,14 @@ func extractRedirects(redirs []*syntax.Redirect, cwd string) []Redirect {
 		if target != "" {
 			target = resolveCandidate(cwd, target)
 		}
+		heredoc := ""
+		if r.Hdoc != nil {
+			heredoc = wordString(r.Hdoc)
+		}
 		out = append(out, Redirect{
-			Op:     r.Op.String(),
-			Target: target,
+			Op:      r.Op.String(),
+			Target:  target,
+			Heredoc: heredoc,
 		})
 	}
 	return out

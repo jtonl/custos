@@ -89,6 +89,26 @@ type CredentialGuardConfig struct {
 	BlockSourceEnv      bool     `json:"block_source_env"`
 	SourceAllowPatterns []string `json:"source_allow_patterns"`
 	SourceBlockMessage  string   `json:"source_block_message"`
+
+	// ResolveShell tests the paths a shell command reaches without naming them as a plain
+	// argument: globs, literal variables, attached forms, nested shells and inline code.
+	ResolveShell bool `json:"resolve_shell"`
+	// RecursiveRead denies commands that read a whole directory holding a credential file.
+	RecursiveRead       bool `json:"recursive_read"`
+	RecursiveMaxEntries int  `json:"recursive_max_entries"` // directory entries walked per evaluation
+	// ScanToolInputs tests path-like arguments of tools custos does not know, such as MCP tools.
+	ScanToolInputs bool `json:"scan_tool_inputs"`
+	// SecretCommands lists commands that print secrets: a base name, optionally followed by its
+	// leading subcommand words.
+	SecretCommands []string `json:"secret_commands"`
+	// BlockEnvDump denies commands that print the whole environment.
+	BlockEnvDump bool `json:"block_env_dump"`
+	// SecretEnvPatterns are globs for variable names that may not be printed.
+	SecretEnvPatterns   []string `json:"secret_env_patterns"`
+	SecretSourceMessage string   `json:"secret_source_message"`
+	// ContentDetection denies writes, commands and commits that contain a secret in a known format.
+	ContentDetection bool   `json:"content_detection"`
+	ContentMessage   string `json:"content_message"`
 }
 
 // ProtectedPathsConfig blocks modifications to system paths while permitting reads.
@@ -159,6 +179,7 @@ func Default() Config {
 				"/.ssh/",
 				"/.config/*/env",
 				"/etc/*/env",
+				"/proc/*/environ",
 			},
 			AllowSuffixes: []string{
 				".example",
@@ -182,6 +203,40 @@ func Default() Config {
 				"*/nvm.sh",
 			},
 			SourceBlockMessage: "Sourcing non-script env or credential files in bash is blocked (syntax errors can print secret values); parse as text or use 'custos fingerprint'",
+
+			ResolveShell:        true,
+			RecursiveRead:       true,
+			RecursiveMaxEntries: 10000,
+			ScanToolInputs:      true,
+			SecretCommands: []string{
+				"gh auth token",
+				"gh auth status --show-token",
+				"aws ssm get-parameter --with-decryption",
+				"aws ssm get-parameters --with-decryption",
+				"aws secretsmanager get-secret-value",
+				"aws configure export-credentials",
+				"kubectl get secret",
+				"kubectl get secrets",
+				"vault kv get",
+				"vault read",
+				"op read",
+				"pass show",
+				"pass-cli",
+			},
+			BlockEnvDump: true,
+			SecretEnvPatterns: []string{
+				"*TOKEN*",
+				"*SECRET*",
+				"*PASSWORD*",
+				"*PASSWD*",
+				"*API_KEY*",
+				"*ACCESS_KEY*",
+				"*PRIVATE_KEY*",
+				"*CREDENTIAL*",
+			},
+			SecretSourceMessage: "Printing secrets into the session is blocked by policy; pass the value to the program that needs it instead",
+			ContentDetection:    true,
+			ContentMessage:      "The content contains a secret in a known format; remove it or reference it by name",
 		},
 		ProtectedPaths: ProtectedPathsConfig{
 			Enabled: true,

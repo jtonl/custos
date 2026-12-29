@@ -31,6 +31,7 @@ type Entry struct {
 	CWD        string   `json:"cwd,omitempty"`
 	Action     string   `json:"action"` // allow, ask, deny, halt, error
 	RuleIDs    []string `json:"rule_ids,omitempty"`
+	WarnIDs    []string `json:"warn_rule_ids,omitempty"` // advisory findings; they never block
 	Commands   []string `json:"commands,omitempty"`
 	Target     string   `json:"target,omitempty"`
 	FailOpen   bool     `json:"fail_open,omitempty"`
@@ -65,6 +66,13 @@ func BuildVerdictEntry(format string, ev preprocess.Event, in preprocess.Input, 
 		}
 		slices.Sort(e.RuleIDs)
 	}
+
+	for _, w := range v.Warnings {
+		if w.RuleID != "" && !slices.Contains(e.WarnIDs, w.RuleID) {
+			e.WarnIDs = append(e.WarnIDs, w.RuleID)
+		}
+	}
+	slices.Sort(e.WarnIDs)
 
 	if in.Shell != nil && len(in.Shell.Commands) > 0 {
 		seenCmd := make(map[string]struct{}, len(in.Shell.Commands))
@@ -129,7 +137,7 @@ func Write(cfg config.AuditLogConfig, entry Entry) error {
 	if mode == "" {
 		mode = "blocks"
 	}
-	if mode == "blocks" && entry.Action == "allow" && !entry.FailOpen {
+	if mode == "blocks" && entry.Action == "allow" && !entry.FailOpen && len(entry.WarnIDs) == 0 {
 		return nil
 	}
 

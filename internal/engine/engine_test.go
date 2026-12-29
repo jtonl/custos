@@ -17,6 +17,7 @@ func TestBuiltinPolicies(t *testing.T) {
 		t.Fatalf("engine.New: %v", err)
 	}
 	cfg := config.Default()
+	fakeHelperOnPath(t)
 
 	eval := func(t *testing.T, ev preprocess.Event, mutate func(*preprocess.Input)) Verdict {
 		t.Helper()

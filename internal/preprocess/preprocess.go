@@ -54,6 +54,7 @@ type Input struct {
 	EditPaths        []string        `json:"edit_paths,omitempty"`
 	Shell            *shell.Analysis `json:"shell,omitempty"`
 	Egress           Egress          `json:"egress"`
+	Credential       Credential      `json:"credential"`
 	Signals          Signals         `json:"signals"`
 	Holds            Holds           `json:"holds"`
 	Worker           *Worker         `json:"worker,omitempty"`
@@ -111,6 +112,8 @@ func Build(ctx context.Context, ev Event, cfg config.Config) Input {
 			}
 		}
 	}
+
+	in.Credential = buildCredential(ctx, ev, cwd, in.Shell, cfg.CredentialGuard)
 
 	if ev.HookEventName == "PreToolUse" {
 		in.Holds = buildHolds(ev, cwd, cfg.Holds, time.Now())
