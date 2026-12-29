@@ -3,6 +3,7 @@ package engine_test
 import (
 	"context"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -304,5 +305,177 @@ func TestWorkerGuardDisabled(t *testing.T) {
 		if v := evaluate(t, eng, config.Default(), bashEvent(root, c)); v.Action != "allow" {
 			t.Errorf("%q: worker_guard disabled: got %+v", c, v)
 		}
+	}
+}
+
+func git(t *testing.T, dir string, args ...string) {
+	t.Helper()
+	cmd := exec.Command("git", append([]string{"-C", dir}, args...)...)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("git %v: %v (%s)", args, err, out)
+	}
+}
+
+// initWorkerRepo makes root a repository on feat/x with origin and fork remotes and a known main.
+func initWorkerRepo(t *testing.T, root string) {
+	t.Helper()
+	// Keep the developer's own git settings out of the lookups.
+	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
+	t.Setenv("GIT_CONFIG_SYSTEM", os.DevNull)
+	git(t, root, "init", "-q", "-b", workerBranch)
+	git(t, root, "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "--allow-empty", "-m", "init")
+	git(t, root, "remote", "add", "origin", workerRemote)
+	git(t, root, "remote", "add", "fork", "https://example.com/other/app")
+	git(t, root, "update-ref", "refs/remotes/origin/main", "HEAD")
+	git(t, root, "update-ref", "refs/remotes/origin/"+workerBranch, "HEAD")
+}
+
+func TestWorkerGuardPush(t *testing.T) {
+	root := setWorkerEnv(t)
+	initWorkerRepo(t, root)
+	eng := newEngine(t)
+
+	for _, c := range []string{
+		"git push origin feat/x",
+		"git push -u origin HEAD",
+		"git push --force-with-lease origin +HEAD:refs/heads/feat/x",
+		"git push -o ci.skip origin feat/x",
+		"git checkout -b feat/x && git push origin feat/x",
+		"git config user.name x && git push origin feat/x",
+		"cd / && git -C " + root + " push origin feat/x",
+		"git remote -v",
+		"git remote get-url origin",
+		"git config --get remote.origin.url",
+		"git config user.name x",
+		"git checkout main",
+	} {
+		expectAllowed(t, eng, bashEvent(root, c))
+	}
+
+	const halt = "halt:CUSTOS-GIT-001"
+	for _, tc := range []struct{ command, base string }{
+		{"git push origin HEAD:main", halt},
+		{"git push origin +feat/x:main", halt},
+		{"git push origin HEAD:refs/heads/main", halt},
+		{"git push origin other", "allow"},
+		{"git push origin feat/x other", "allow"},
+		{"git push origin feat/x:refs/tags/feat/x", "allow"},
+		{"git push origin :", "allow"},
+		{"git push --all", "allow"},
+		{"git push --mirror", "allow"},
+		{"git push --mirr origin feat/x", "allow"},
+		{"git push --tags origin feat/x", "allow"},
+		{"git push https://example.com/o/r feat/x", "allow"},
+		{"git push https://example.com/acme/app feat/x", "allow"},
+		{"git push git@example.com:o/r feat/x", "allow"},
+		{"git push file:///srv/r feat/x", "allow"},
+		{"git push ../r feat/x", "allow"},
+		{"git push /srv/r feat/x", "allow"},
+		{"git push --repo=https://example.com/o/r", "allow"},
+		{"git push fork feat/x", "allow"},
+		{"git push missing feat/x", "allow"},
+		{`git push origin "$b"`, "allow"},
+		{"echo main | xargs git push origin", "allow"},
+		{"timeout 60 git push origin other", "allow"},
+		{"bash -c 'git push origin other'", "allow"},
+		{"git --git-dir=/srv/r/.git push origin feat/x", "allow"},
+		{"git -c remote.origin.pushurl=https://example.com/o/r push origin feat/x", "allow"},
+		{"GIT_CONFIG_COUNT=1 git push origin feat/x", "allow"},
+		{"git remote add evil https://example.com/o/r", "allow"},
+		{"git remote set-url origin https://example.com/o/r", "allow"},
+		{"git remote set-url --push origin https://example.com/o/r", "allow"},
+		{"git config remote.origin.pushurl https://example.com/o/r", "allow"},
+		{"git config set Remote.origin.url https://example.com/o/r", "allow"},
+		{"git checkout main && git push", "allow"},
+		{"git switch main; git push origin HEAD", "allow"},
+		{"git config push.default upstream && git push origin feat/x", "allow"},
+		{"git push", "allow"}, // no upstream, so @{push} does not resolve
+	} {
+		expectDenied(t, eng, bashEvent(root, tc.command), "CUSTOS-WORK-003", tc.base)
+	}
+
+	t.Run("bare push follows @{push}", func(t *testing.T) {
+		git(t, root, "config", "branch.feat/x.remote", "origin")
+		git(t, root, "config", "branch.feat/x.merge", "refs/heads/feat/x")
+		expectAllowed(t, eng, bashEvent(root, "git push"))
+		expectAllowed(t, eng, bashEvent(root, "git push origin"))
+		expectDenied(t, eng, bashEvent(root, "git push fork"), "CUSTOS-WORK-003", "allow")
+		expectDenied(t, eng, bashEvent(root, "git config user.name x && git push"), "CUSTOS-WORK-003", "allow")
+		expectDenied(t, eng, bashEvent(root, "git checkout main && git push"), "CUSTOS-WORK-003", "allow")
+
+		git(t, root, "config", "push.default", "matching")
+		expectDenied(t, eng, bashEvent(root, "git push"), "CUSTOS-WORK-003", "allow")
+
+		git(t, root, "config", "push.default", "upstream")
+		git(t, root, "config", "branch.feat/x.merge", "refs/heads/main")
+		expectDenied(t, eng, bashEvent(root, "git push"), "CUSTOS-WORK-003", "allow")
+		expectDenied(t, eng, bashEvent(root, "git push origin feat/x"), "CUSTOS-WORK-003", "allow")
+		expectAllowed(t, eng, bashEvent(root, "git push origin feat/x:feat/x"))
+		git(t, root, "config", "--unset", "push.default")
+
+		git(t, root, "config", "remote.origin.push", "refs/heads/feat/x:refs/heads/main")
+		expectDenied(t, eng, bashEvent(root, "git push"), "CUSTOS-WORK-003", "allow")
+		expectDenied(t, eng, bashEvent(root, "git push origin feat/x"), "CUSTOS-WORK-003", "allow")
+		git(t, root, "config", "--unset", "remote.origin.push")
+	})
+
+	t.Run("a second push URL is checked", func(t *testing.T) {
+		git(t, root, "config", "--add", "remote.origin.pushurl", workerRemote)
+		expectAllowed(t, eng, bashEvent(root, "git push origin feat/x"))
+		git(t, root, "config", "--add", "remote.origin.pushurl", "https://example.com/o/r")
+		expectDenied(t, eng, bashEvent(root, "git push origin feat/x"), "CUSTOS-WORK-003", "allow")
+	})
+
+	t.Run("without a pinned URL only origin is allowed", func(t *testing.T) {
+		t.Setenv("CUSTOS_WORKER_REMOTE_URL", "")
+		expectAllowed(t, eng, bashEvent(root, "git push origin feat/x"))
+		expectDenied(t, eng, bashEvent(root, "git push fork feat/x"), "CUSTOS-WORK-003", "allow")
+	})
+
+	t.Run("without a branch every push is denied", func(t *testing.T) {
+		t.Setenv("CUSTOS_WORKER_BRANCH", "")
+		for _, c := range []string{"git push origin feat/x", "git push"} {
+			expectDenied(t, eng, bashEvent(root, c), "CUSTOS-WORK-003", "allow")
+		}
+	})
+
+	t.Run("a protected branch cannot be assigned", func(t *testing.T) {
+		t.Setenv("CUSTOS_WORKER_BRANCH", "main")
+		expectDenied(t, eng, bashEvent(root, "git push origin feat/x:main"), "CUSTOS-WORK-003", halt)
+	})
+}
+
+func TestWorkerGuardGitHub(t *testing.T) {
+	root := setWorkerEnv(t)
+	eng := newEngine(t)
+	for _, c := range []string{
+		"gh pr view 5",
+		"gh pr create --title x --body 'pr merge'",
+		"gh pr review 5 --comment -b approve",
+		"gh api repos/o/r/pulls/5",
+		"gh api -X GET repos/o/r/pulls",
+		"gh api repos/o/r/issues --jq '.[].title'",
+	} {
+		expectAllowed(t, eng, bashEvent(root, c))
+	}
+	for _, c := range []string{
+		"gh pr merge 5",
+		"gh -R o/r pr merge 5",
+		"gh pr -R o/r merge 5",
+		"gh pr review 5 --approve",
+		"gh pr review 5 -ab ok",
+		"gh repo delete o/r --yes",
+		"gh api -X PUT repos/o/r/pulls/5/merge",
+		"gh api -XPUT repos/o/r/pulls/5/merge",
+		"gh api --method=delete repos/o/r",
+		"gh api repos/o/r/issues -f title=x",
+		"gh api repos/o/r/issues -Ftitle=x",
+		"gh api repos/o/r/issues --raw-field title=x",
+		"gh api repos/o/r/issues --input body.json",
+		"gh api graphql -f query=x",
+		"gh api graphql",
+		"sh -c 'gh pr merge 5'",
+	} {
+		expectDenied(t, eng, bashEvent(root, c), "CUSTOS-WORK-003", "allow")
 	}
 }

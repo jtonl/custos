@@ -389,6 +389,29 @@ func parseOptions(argv []word, shortVals string, longVals []string, permute bool
 	return opts, operands
 }
 
+// Option is a parsed command-line option. Name has no leading dashes.
+type Option struct {
+	Name  string
+	Value string
+}
+
+// Options splits args into options and operands, which may be mixed. shortVals and longVals list
+// the options that take a value.
+func Options(args []string, shortVals string, longVals []string) (opts []Option, operands []string) {
+	argv := make([]word, 0, len(args))
+	for _, a := range args {
+		argv = append(argv, word{s: a, lit: true})
+	}
+	parsed, rest := parseOptions(argv, shortVals, longVals, true)
+	for _, o := range parsed {
+		opts = append(opts, Option{Name: o.name, Value: o.val.s})
+	}
+	for _, r := range rest {
+		operands = append(operands, r.s)
+	}
+	return opts, operands
+}
+
 // wrapperOptions lists, for each transparent wrapper, its options that take a value.
 var wrapperOptions = map[string]struct {
 	short string

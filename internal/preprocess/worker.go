@@ -22,6 +22,8 @@ type Worker struct {
 	RemoteURL string          `json:"remote_url"`
 	Shell     *shell.Analysis `json:"shell,omitempty"`
 	Writes    []WorkerWrite   `json:"writes"`
+	Pushes    []WorkerPush    `json:"pushes"`
+	Tools     []WorkerTool    `json:"tools"`
 }
 
 func buildWorker(ctx context.Context, ev Event, cwd string, cfg config.WorkerGuardConfig) *Worker {
@@ -34,6 +36,8 @@ func buildWorker(ctx context.Context, ev Event, cwd string, cfg config.WorkerGua
 		Branch:    strings.TrimPrefix(strings.TrimSpace(os.Getenv("CUSTOS_WORKER_BRANCH")), "refs/heads/"),
 		RemoteURL: strings.TrimSpace(os.Getenv("CUSTOS_WORKER_REMOTE_URL")),
 		Writes:    []WorkerWrite{},
+		Pushes:    []WorkerPush{},
+		Tools:     []WorkerTool{},
 	}
 	rawRoot := os.Getenv("CUSTOS_WORKER_ROOT")
 	root, err := canonicalRoot(rawRoot)
@@ -57,6 +61,14 @@ func buildWorker(ctx context.Context, ev Event, cwd string, cfg config.WorkerGua
 			analysis := shell.AnalyzeWorker(cmd, cwd)
 			w.Shell = &analysis
 			w.Writes = append(w.Writes, scope.shellWrites(analysis)...)
+			for _, cmd := range analysis.Commands {
+				if cmd.IsGit && cmd.GitOp == "push" {
+					w.Pushes = append(w.Pushes, resolvePush(ctx, cmd))
+				}
+				if _, restricted := cfg.BlockedDeploySubcommands[cmd.BaseName]; restricted || cmd.BaseName == "gh" {
+					w.Tools = append(w.Tools, describeTool(cmd))
+				}
+			}
 			// A Codex exec call can apply a patch next to the commands it runs.
 			if src, ok := ev.ToolInput["raw_exec"].(string); ok {
 				for _, p := range patchPaths(src) {
