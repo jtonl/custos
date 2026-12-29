@@ -73,12 +73,14 @@ func resolveGitBranches(ctx context.Context, a *shell.Analysis, s *Signals) {
 		}
 		repo := cmd.GitRepo
 		if repo == nil {
-			repo = &shell.GitRepo{}
+			repo = &shell.GitRepo{Computed: cmd.GitDirComputed}
 		}
 		var err error
 		switch {
 		case cmd.GitRepo == nil:
 			repo.Branch, _, err = lookups.workDir(ctx, cmd)
+		case repo.Computed && cmd.GitDirComputed:
+			err = errDirComputed
 		case repo.Computed:
 			err = errors.New("--git-dir or GIT_DIR is computed at runtime")
 		default:
@@ -93,6 +95,8 @@ func resolveGitBranches(ctx context.Context, a *shell.Analysis, s *Signals) {
 		cmd.GitRepo = repo
 	}
 }
+
+var errDirComputed = errors.New("the directory it acts on is computed at run time; name it literally")
 
 // branchLookups holds the finished branch lookups of one tool call by git directory.
 type branchLookups map[string]branchLookup
@@ -114,6 +118,9 @@ func (l branchLookups) head(ctx context.Context, gitDir string, repo ...string) 
 // workDir returns the branch of the repository around the directory cmd runs in, and a directory
 // inside that repository, which is "" when there is none.
 func (l branchLookups) workDir(ctx context.Context, cmd *shell.Command) (branch, dir string, err error) {
+	if cmd.GitDirComputed {
+		return "", "", errDirComputed
+	}
 	// A GIT_DIR inherited by the hook applies to the command too, wherever it runs.
 	if gitDir, inherited := os.LookupEnv("GIT_DIR"); inherited {
 		branch, err = l.head(ctx, ResolvePath(cmd.GitDir, gitDir), "-C", cmd.GitDir)

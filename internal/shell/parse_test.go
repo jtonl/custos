@@ -133,3 +133,87 @@ func TestAnalyzeBareCDResolvesHome(t *testing.T) {
 		}
 	}
 }
+
+func TestAnalyzeGitDirectory(t *testing.T) {
+	home := t.TempDir()
+	home, err := filepath.EvalSymlinks(home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", home)
+	for _, tc := range []struct {
+		command  string
+		dir      string // not compared when computed
+		computed bool
+	}{
+		{"git commit", "/start", false},
+		{"git -C sub -C deeper commit", "/start/sub/deeper", false},
+		{"git -C '' commit", "/start", false},
+		{`git -C '$W' commit`, "/start/$W", false},
+		{"cd /a && git -C b commit", "/a/b", false},
+		{`cd a\ b && git commit`, "/start/a b", false},
+		{"if cd /a; then git commit; fi", "/a", false},
+		{"while cd /a; do git commit; done", "/a", false},
+		{"(cd $W); git commit", "/start", false},
+
+		{"git -C $W commit", "", true},
+		{`git -C "$W" commit`, "", true},
+		{`git -C "${W}/x" commit`, "", true},
+		{`git -C "${HOME:-/a}" commit`, "", true},
+		{"git -C $(pwd) commit", "", true},
+		{"git -C `pwd` commit", "", true},
+		{"git -c a=b -C $W commit", "", true},
+		{"git -C $W -C sub commit", "", true},
+		{"cd $W && git commit", "", true},
+		{"cd -P -- $W && git commit", "", true},
+		{"cd -e $W && git commit", "", true},
+		{"command cd $W && git commit", "", true},
+		{"cd $W; cd sub; git commit", "", true},
+		{`cd $W && cd "$PWD/x" && git commit`, "", true},
+		{"cd $W && git -C sub commit", "", true},
+		{"cd - && git commit", "", true},
+		{"cd /a && cd - && git commit", "", true},
+		{"if cd $W; then git commit; fi", "", true},
+
+		// A known directory after a computed one.
+		{"cd $W && cd /a && git commit", "/a", false},
+		{"cd $W && git -C /a commit", "/a", false},
+		{"git -C $W -C /a commit", "/a", false},
+		{"cd $W && cd && git commit", home, false},
+		{"cd $W && cd ~/x && git commit", home + "/x", false},
+
+		{"cd && git commit", home, false},
+		{"cd ~ && git commit", home, false},
+		{`cd "$HOME" && git commit`, home, false},
+		{`git -C "$HOME/x" commit`, home + "/x", false},
+		{`cd /a && git -C "$PWD/b" commit`, "/a/b", false},
+	} {
+		a := Analyze(tc.command, "/start")
+		i := slices.IndexFunc(a.Commands, func(c Command) bool { return c.IsGit })
+		if i < 0 {
+			t.Errorf("%s: no git command in %+v", tc.command, a.Commands)
+			continue
+		}
+		cmd := a.Commands[i]
+		if cmd.GitOp != "commit" || cmd.GitDirComputed != tc.computed || (!tc.computed && cmd.GitDir != tc.dir) {
+			t.Errorf("%s: got %q in %q, computed %t", tc.command, cmd.GitOp, cmd.GitDir, cmd.GitDirComputed)
+		}
+	}
+}
+
+func TestAnalyzeGitRepoInComputedDirectory(t *testing.T) {
+	for _, tc := range []struct {
+		command string
+		want    GitRepo
+	}{
+		{"cd $W && git --git-dir=.git commit", GitRepo{Computed: true}},
+		{"GIT_DIR=.git git -C $W commit", GitRepo{Computed: true}},
+		{"cd $W && git --git-dir=/a/.git commit", GitRepo{Dir: "/a/.git"}},
+		{"cd $W && git -C /a --git-dir=.git commit", GitRepo{Dir: "/a/.git"}},
+	} {
+		a := Analyze(tc.command, "/start")
+		if got := a.Commands[len(a.Commands)-1].GitRepo; got == nil || *got != tc.want {
+			t.Errorf("%s: got %+v, want %+v", tc.command, got, tc.want)
+		}
+	}
+}

@@ -35,8 +35,9 @@ type Command struct {
 	IsDestructive  bool       `json:"is_destructive"`
 	IsGit          bool       `json:"is_git"`
 	GitOp          string     `json:"git_op,omitempty"`
-	GitDir         string     `json:"git_dir,omitempty"`  // directory git runs in, honoring -C
-	GitRepo        *GitRepo   `json:"git_repo,omitempty"` // the repository it acts on, unless the signals describe it; Analyze only
+	GitDir         string     `json:"git_dir,omitempty"`          // directory git runs in, honoring -C
+	GitDirComputed bool       `json:"git_dir_computed,omitempty"` // that directory depends on runtime expansion; Analyze only
+	GitRepo        *GitRepo   `json:"git_repo,omitempty"`         // the repository it acts on, unless the signals describe it; Analyze only
 	GitFlags       []string   `json:"git_flags,omitempty"`
 	GitArgs        []string   `json:"git_args,omitempty"`
 	PathCandidates []string   `json:"path_candidates"`
@@ -129,9 +130,9 @@ func Analyze(command, initialCWD string) Analysis {
 	}
 	res.Parsed = true
 
-	curCWD := initialCWD
-	if curCWD == "" {
-		curCWD, _ = os.Getwd()
+	curCWD := workDir{path: initialCWD}
+	if curCWD.path == "" {
+		curCWD.path, _ = os.Getwd()
 	}
 
 	pathSet := make(map[string]struct{})
@@ -155,10 +156,10 @@ func Analyze(command, initialCWD string) Analysis {
 		}
 	}
 
-	var walkStmts func(stmts []*syntax.Stmt, cwd string) string
-	var walkNode func(node syntax.Node, cwd string)
+	var walkStmts func(stmts []*syntax.Stmt, cwd workDir) workDir
+	var walkNode func(node syntax.Node, cwd workDir)
 
-	walkNode = func(node syntax.Node, cwd string) {
+	walkNode = func(node syntax.Node, cwd workDir) {
 		if node == nil {
 			return
 		}
@@ -187,7 +188,7 @@ func Analyze(command, initialCWD string) Analysis {
 		})
 	}
 
-	walkStmts = func(stmts []*syntax.Stmt, cwd string) string {
+	walkStmts = func(stmts []*syntax.Stmt, cwd workDir) workDir {
 		for _, stmt := range stmts {
 			if stmt == nil {
 				continue
@@ -206,7 +207,7 @@ func Analyze(command, initialCWD string) Analysis {
 						}
 					}
 					if cmd.BaseName == "cd" {
-						cwd = applyCD(cwd, cmd.Args)
+						cwd = cwd.cd(x.Args[len(x.Args)-len(cmd.Args):])
 					}
 					// Walk arguments and assignments for nested command substitutions $(...) / backticks.
 					for _, a := range x.Args {
@@ -221,10 +222,10 @@ func Analyze(command, initialCWD string) Analysis {
 				} else if len(stmt.Redirs) > 0 {
 					// Standalone redirection like `> /etc/foo`
 					cmd := Command{
-						CWD:            cwd,
+						CWD:            cwd.path,
 						Args:           []string{},
 						NonProseArgs:   []string{},
-						Redirects:      extractRedirects(stmt.Redirs, cwd),
+						Redirects:      extractRedirects(stmt.Redirs, cwd.path),
 						PathCandidates: []string{},
 					}
 					for _, r := range cmd.Redirects {
@@ -248,13 +249,13 @@ func Analyze(command, initialCWD string) Analysis {
 			case *syntax.Block:
 				cwd = walkStmts(x.Stmts, cwd)
 			case *syntax.IfClause:
-				_ = walkStmts(x.Cond, cwd)
+				cwd = walkStmts(x.Cond, cwd)
 				_ = walkStmts(x.Then, cwd)
 				if x.Else != nil {
 					_ = walkStmts([]*syntax.Stmt{{Cmd: x.Else}}, cwd)
 				}
 			case *syntax.WhileClause:
-				_ = walkStmts(x.Cond, cwd)
+				cwd = walkStmts(x.Cond, cwd)
 				_ = walkStmts(x.Do, cwd)
 			case *syntax.ForClause:
 				_ = walkStmts(x.Do, cwd)
@@ -280,7 +281,7 @@ func Analyze(command, initialCWD string) Analysis {
 }
 
 // walkSubstitutions visits only nested CmdSubst / ProcSubst inside an AST node.
-func walkSubstitutions(node syntax.Node, cwd string, walkNode func(syntax.Node, string)) {
+func walkSubstitutions(node syntax.Node, cwd workDir, walkNode func(syntax.Node, workDir)) {
 	syntax.Walk(node, func(n syntax.Node) bool {
 		switch s := n.(type) {
 		case *syntax.CmdSubst:
@@ -298,7 +299,8 @@ func walkSubstitutions(node syntax.Node, cwd string, walkNode func(syntax.Node, 
 	})
 }
 
-func extractCall(call *syntax.CallExpr, redirs []*syntax.Redirect, cwd string) Command {
+func extractCall(call *syntax.CallExpr, redirs []*syntax.Redirect, dir workDir) Command {
+	cwd := dir.path
 	words := make([]string, 0, len(call.Args))
 	for _, w := range call.Args {
 		words = append(words, wordString(w))
@@ -341,8 +343,10 @@ func extractCall(call *syntax.CallExpr, redirs []*syntax.Redirect, cwd string) C
 	// Detect git operations cleanly from parsed argv
 	if baseName == "git" {
 		cmd.IsGit = true
-		cmd.GitOp, cmd.GitDir, cmd.GitFlags, cmd.GitArgs = parseGitArgs(args, cwd)
-		cmd.GitRepo = gitRepoOverride(call, len(args), cmd.GitDir, cwd)
+		cmd.GitOp, _, cmd.GitFlags, cmd.GitArgs = parseGitArgs(args, cwd)
+		gitDir := gitWorkDir(call.Args[len(call.Args)-len(args):], dir)
+		cmd.GitDir, cmd.GitDirComputed = gitDir.path, gitDir.computed
+		cmd.GitRepo = gitRepoOverride(call, len(args), gitDir, dir)
 	}
 
 	// Collect canonical path candidates (resolving against cwd and ~ to avoid duplicate raw/resolved hits).
@@ -557,25 +561,23 @@ func parseGitArgs(args []string, cwd string) (op, dir string, flags, posArgs []s
 
 // gitRepoOverride returns the repository that a git call selects with --git-dir or GIT_DIR, or nil.
 // The last nArgs words of call are git's arguments, and dir is the directory git runs in.
-func gitRepoOverride(call *syntax.CallExpr, nArgs int, dir, cwd string) *GitRepo {
+func gitRepoOverride(call *syntax.CallExpr, nArgs int, dir, cwd workDir) *GitRepo {
 	var repo *GitRepo
 	set := func(w *syntax.Word, prefix string) {
 		repo = &GitRepo{}
 		if w == nil {
 			return // empty value
 		}
-		if f := expandWord(w, cwd); len(f) == 1 && f[0].lit {
-			repo.Dir = resolveCandidate(dir, strings.TrimPrefix(f[0].s, prefix))
-		} else {
+		v := cwd.value(w)
+		v.s = strings.TrimPrefix(v.s, prefix)
+		if v.s == "" {
+			return
+		}
+		if to := dir.enter(v); to.computed {
 			repo.Computed = true
+		} else {
+			repo.Dir = to.path
 		}
-	}
-
-	text := func(w *syntax.Word) string {
-		if f := expandWord(w, cwd); len(f) == 1 && f[0].lit {
-			return f[0].s
-		}
-		return wordString(w)
 	}
 
 	for _, as := range call.Assigns {
@@ -586,7 +588,7 @@ func gitRepoOverride(call *syntax.CallExpr, nArgs int, dir, cwd string) *GitRepo
 	}
 	gitArgs := call.Args[len(call.Args)-nArgs:]
 	for _, w := range call.Args[:len(call.Args)-nArgs-1] {
-		s := text(w)
+		s := cwd.value(w).s
 		switch {
 		case strings.HasPrefix(s, "GIT_DIR="): // env GIT_DIR=...
 			set(w, "GIT_DIR=")
@@ -598,7 +600,7 @@ func gitRepoOverride(call *syntax.CallExpr, nArgs int, dir, cwd string) *GitRepo
 
 	// The option wins over the environment, and the last one wins.
 	for i := 0; i < len(gitArgs); i++ {
-		s := text(gitArgs[i])
+		s := cwd.value(gitArgs[i]).s
 		switch {
 		case strings.HasPrefix(s, "--git-dir="):
 			set(gitArgs[i], "--git-dir=")
@@ -612,6 +614,80 @@ func gitRepoOverride(call *syntax.CallExpr, nArgs int, dir, cwd string) *GitRepo
 		}
 	}
 	return repo
+}
+
+// gitWorkDir returns the directory git runs in when it is started in cwd with args, honoring -C.
+func gitWorkDir(args []*syntax.Word, cwd workDir) workDir {
+	dir := cwd
+	for i := 0; i < len(args); i++ {
+		v := cwd.value(args[i])
+		switch {
+		case v.s == "-C" && i+1 < len(args):
+			i++
+			dir = dir.enter(cwd.value(args[i]))
+		case strings.HasPrefix(v.s, "-C"):
+			v.s = v.s[2:]
+			dir = dir.enter(v)
+		case v.s == "-c" || v.s == "--git-dir" || v.s == "--work-tree" || v.s == "--namespace" || v.s == "--config-env":
+			i++
+		case !strings.HasPrefix(v.s, "-"):
+			return dir
+		}
+	}
+	return dir
+}
+
+// workDir is a working directory. When computed is set it depends on runtime expansion, and path is
+// only a rendering of it.
+type workDir struct {
+	path     string
+	computed bool
+}
+
+// value expands w in a shell that runs in d. A word that does not expand to exactly one known field
+// is not literal.
+func (d workDir) value(w *syntax.Word) word {
+	pwd := d.path
+	if d.computed {
+		pwd = "" // $PWD is unknown
+	}
+	if f := expandWord(w, pwd); len(f) == 1 {
+		return f[0]
+	}
+	return word{s: wordString(w)}
+}
+
+// enter returns the directory that v names relative to d. An empty v names d itself.
+func (d workDir) enter(v word) workDir {
+	if v.s == "" {
+		return d
+	}
+	anchored := filepath.IsAbs(v.s) || v.s == "~" || strings.HasPrefix(v.s, "~/")
+	return workDir{
+		path:     resolveCandidate(d.path, v.s),
+		computed: !v.lit || (d.computed && !anchored),
+	}
+}
+
+// cd returns the working directory after cd runs in d with args.
+func (d workDir) cd(args []*syntax.Word) workDir {
+	options := true
+	for _, w := range args {
+		v := d.value(w)
+		switch {
+		case v.s == "-":
+			return workDir{path: d.path, computed: true}
+		case options && v.lit && strings.HasPrefix(v.s, "-"):
+			options = v.s != "--"
+		default:
+			return d.enter(v)
+		}
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return d
+	}
+	return d.enter(word{s: home, lit: true})
 }
 
 func applyCD(cwd string, args []string) string {

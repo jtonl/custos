@@ -367,6 +367,56 @@ func countLookups(t *testing.T) func() (branch, other int) {
 	}
 }
 
+func TestGitGuardComputedDirectory(t *testing.T) {
+	eng := newEngine(t)
+	plain, onFeature, onMain := realTempDir(t), newRepo(t, "feat/x"), newRepo(t, "main")
+	lookups := countLookups(t)
+
+	const denied = "deny:CUSTOS-GIT-001"
+	for _, tc := range []struct{ command, want string }{
+		{"W=" + onMain + "; git -C $W commit -m x", denied},
+		{`git -C "$W" push`, denied},
+		{"cd $W && git commit -m x", denied},
+		{`cd "$(pwd)/x" && git merge y`, denied},
+		{"cd - && git commit -m x", denied},
+		{"cd `pwd` && git commit -m x", denied},
+		{"cd $W && git --git-dir=.git commit -m x", denied},
+		{"cd $W && git status", "allow"},
+		{"git -C $W log", "allow"},
+		{"git -C $W add .", "allow"},
+		{"cd $W && git add .", "allow"},
+		{"cd $W && ls", "allow"},
+	} {
+		for name, dir := range map[string]string{"no repository": plain, "feature": onFeature, "main": onMain} {
+			v := evaluate(t, eng, config.Default(), bashEvent(dir, tc.command))
+			if got := describe(v); got != tc.want {
+				t.Errorf("%s from %s: got %s, want %s", tc.command, name, got, tc.want)
+			}
+			for _, d := range v.Decisions {
+				if !strings.Contains(d.Reason, "computed at run time") || strings.Contains(d.Reason, "main") || strings.Contains(d.Reason, "feat/x") {
+					t.Errorf("%s from %s: reason %q", tc.command, name, d.Reason)
+				}
+			}
+			if branch, other := lookups(); branch+other != 0 {
+				t.Errorf("%s from %s: %d git calls", tc.command, name, branch+other)
+			}
+		}
+	}
+
+	t.Run("home directory", func(t *testing.T) {
+		for home, want := range map[string]string{plain: "allow", onFeature: "allow", onMain: "halt:CUSTOS-GIT-001"} {
+			t.Setenv("HOME", home)
+			for _, command := range []string{"cd ~ && git commit -m x", "cd && git commit -m x", "cd $HOME && git commit -m x"} {
+				for _, dir := range []string{plain, onFeature, onMain} {
+					if got := describe(evaluate(t, eng, config.Default(), bashEvent(dir, command))); got != want {
+						t.Errorf("%s: got %s, want %s", command, got, want)
+					}
+				}
+			}
+		}
+	})
+}
+
 func TestGitGuardJudgesEveryCommand(t *testing.T) {
 	eng := newEngine(t)
 	plain, onMain := realTempDir(t), newRepo(t, "main")
@@ -375,7 +425,7 @@ func TestGitGuardJudgesEveryCommand(t *testing.T) {
 	git(t, onMain, "worktree", "add", "-q", "-b", "feat/z", worktree)
 	lookups := countLookups(t)
 
-	const halted = "halt:CUSTOS-GIT-001"
+	const halted, denied = "halt:CUSTOS-GIT-001", "deny:CUSTOS-GIT-001"
 	for _, tc := range []struct {
 		dir, command, want string
 		lookups            int
@@ -383,6 +433,7 @@ func TestGitGuardJudgesEveryCommand(t *testing.T) {
 		{feature, "git add . && git -C " + onMain + " commit -m x", halted, 2},
 		{feature, "git commit -m a && git -C " + onMain + " push", halted, 2},
 		{feature, "git commit -m a && cd " + onMain + " && git merge y", halted, 2},
+		{feature, "git commit -m a; git -C $W push", denied, 1},
 		{onMain, "git -C " + feature + " commit -m x && git -C " + feature2 + " commit -m x", "allow", 2},
 		{onMain, "git -C " + feature + " commit -m x && git commit -m x", halted, 2},
 		{onMain, "git add . && git -C " + plain + " commit -m x", "allow", 1},
