@@ -3,6 +3,7 @@ package engine_test
 import (
 	"context"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -111,6 +112,88 @@ func TestGitGuardBranchLookup(t *testing.T) {
 			t.Errorf("got %s, want %s", got, halted)
 		}
 	})
+}
+
+// fakeGit puts a git that runs the given shell script first on PATH. $REAL_GIT is the real one.
+func fakeGit(t *testing.T, script string) {
+	t.Helper()
+	realGit, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "git"), []byte("#!/bin/sh\n"+script+"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("REAL_GIT", realGit)
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+}
+
+// TestGitGuardLookupExitOne covers lookups that exit 1, which is also how git symbolic-ref reports
+// a detached HEAD.
+func TestGitGuardLookupExitOne(t *testing.T) {
+	eng := newEngine(t)
+	plain, onMain, detached := realTempDir(t), newRepo(t, "main"), newRepo(t, "main")
+	git(t, detached, "checkout", "-q", "--detach")
+
+	const denied = "deny:CUSTOS-GIT-001"
+	const symbolicRefFails = `case "$*" in *symbolic-ref*) exit 1;; esac; exec "$REAL_GIT" "$@"`
+	for _, tc := range []struct{ name, script, dir, want string }{
+		{"silent", "exit 1", onMain, denied},
+		{"with a message", "echo broken >&2; exit 1", onMain, denied},
+		{"only symbolic-ref fails", symbolicRefFails, onMain, denied},
+		{"confirmation succeeds without an answer", `case "$*" in *symbolic-ref*) exit 1;; esac`, onMain, denied},
+		{"detached, confirmation works", symbolicRefFails, detached, "allow"},
+		{"detached, confirmation fails", "exit 1", detached, denied},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fakeGit(t, tc.script)
+			for _, op := range []string{"commit -m x", "merge other", "push"} {
+				if got := describe(evaluate(t, eng, config.Default(), bashEvent(tc.dir, "git "+op))); got != tc.want {
+					t.Errorf("git %s: got %s, want %s", op, got, tc.want)
+				}
+				command := "git --git-dir=" + filepath.Join(tc.dir, ".git") + " " + op
+				if got := describe(evaluate(t, eng, config.Default(), bashEvent(plain, command))); got != tc.want {
+					t.Errorf("%s: got %s, want %s", command, got, tc.want)
+				}
+			}
+		})
+	}
+}
+
+// TestGitLookupCount checks that only a detached HEAD costs a second lookup.
+func TestGitLookupCount(t *testing.T) {
+	eng := newEngine(t)
+	plain, onMain, detached, unborn := realTempDir(t), newRepo(t, "main"), newRepo(t, "main"), realTempDir(t)
+	git(t, detached, "checkout", "-q", "--detach")
+	git(t, unborn, "init", "-q", "-b", "main")
+	log := filepath.Join(plain, "log")
+	t.Setenv("GIT_LOG", log)
+	fakeGit(t, `echo x >>"$GIT_LOG"; exec "$REAL_GIT" "$@"`)
+
+	for _, tc := range []struct {
+		name, dir, want string
+		lookups         int
+	}{
+		{"branch", onMain, "halt:CUSTOS-GIT-001", 1},
+		{"no commits", unborn, "halt:CUSTOS-GIT-001", 1},
+		{"detached", detached, "allow", 2},
+	} {
+		if err := os.WriteFile(log, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		command := "git --git-dir=" + filepath.Join(tc.dir, ".git") + " commit -m x"
+		if got := describe(evaluate(t, eng, config.Default(), bashEvent(plain, command))); got != tc.want {
+			t.Errorf("%s: got %s, want %s", tc.name, got, tc.want)
+		}
+		calls, err := os.ReadFile(log)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := strings.Count(string(calls), "x"); got != tc.lookups {
+			t.Errorf("%s: %d lookups, want %d", tc.name, got, tc.lookups)
+		}
+	}
 }
 
 func TestGitGuardRepositoryOverride(t *testing.T) {

@@ -100,10 +100,19 @@ func resolveGitBranches(ctx context.Context, a *shell.Analysis, s *Signals) {
 func gitHeadBranch(ctx context.Context, repo ...string) (string, error) {
 	ref, err := gitOutput(ctx, append(repo, "symbolic-ref", "--quiet", "HEAD")...)
 	var exit *exec.ExitError
-	if errors.As(err, &exit) && exit.ExitCode() == 1 {
-		return "", nil // detached
+	if errors.As(err, &exit) && exit.ExitCode() == 1 && gitHeadDetached(ctx, repo...) {
+		return "", nil
 	}
 	return strings.TrimPrefix(ref, "refs/heads/"), err
+}
+
+// gitHeadDetached reports whether git confirms that HEAD names a commit and not a branch. Exit
+// status 1 from symbolic-ref is not enough: a git that fails for another reason can exit 1 too.
+func gitHeadDetached(ctx context.Context, repo ...string) bool {
+	out, err := gitOutput(ctx, append(repo, "rev-parse", "HEAD^{commit}", "--symbolic-full-name", "HEAD")...)
+	// The commit, then the full name of HEAD: refs/heads/<name> on a branch, HEAD when detached.
+	lines := strings.Fields(out)
+	return err == nil && len(lines) == 2 && lines[1] == "HEAD"
 }
 
 func gitRepoRoot(ctx context.Context, dir string) (string, error) {
