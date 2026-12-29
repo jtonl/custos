@@ -35,7 +35,9 @@ type Command struct {
 	IsDestructive  bool       `json:"is_destructive"`
 	IsGit          bool       `json:"is_git"`
 	GitOp          string     `json:"git_op,omitempty"`
-	GitDir         string     `json:"git_dir,omitempty"`
+	GitDir         string     `json:"git_dir,omitempty"`          // directory git runs in, honoring -C
+	GitDirComputed bool       `json:"git_dir_computed,omitempty"` // that directory is known only at run time; Analyze only
+	GitRepo        *GitRepo   `json:"git_repo,omitempty"`         // the repository it acts on, unless the signals describe it; Analyze only
 	GitFlags       []string   `json:"git_flags,omitempty"`
 	GitArgs        []string   `json:"git_args,omitempty"`
 	PathCandidates []string   `json:"path_candidates"`
@@ -55,6 +57,17 @@ type Command struct {
 	GitRest        []string `json:"git_rest,omitempty"`         // raw arguments after the git subcommand
 	Mutates        bool     `json:"mutates,omitempty"`          // recognized as modifying files
 	Writes         []Write  `json:"writes,omitempty"`           // the locations it modifies, where known
+}
+
+// GitRepo is the repository a git command acts on. The parser records one that --git-dir or GIT_DIR
+// selects; preprocessing adds the one around the working directory where the signals do not describe it.
+type GitRepo struct {
+	Dir      string `json:"dir,omitempty"`      // the --git-dir or GIT_DIR value, canonical; empty when Computed
+	Computed bool   `json:"computed,omitempty"` // the location depends on runtime expansion
+
+	// Filled in during preprocessing. Both are empty for a detached HEAD.
+	Branch      string `json:"branch,omitempty"`
+	BranchError string `json:"branch_error,omitempty"` // why the branch is unknown
 }
 
 // Assign is a variable assignment attached to a command or made by export/declare.
@@ -128,9 +141,9 @@ func Analyze(command, initialCWD string) Analysis {
 	}
 	res.Parsed = true
 
-	curCWD := initialCWD
-	if curCWD == "" {
-		curCWD, _ = os.Getwd()
+	curCWD := workDir{path: initialCWD}
+	if curCWD.path == "" {
+		curCWD.path, _ = os.Getwd()
 	}
 
 	pathSet := make(map[string]struct{})
@@ -154,10 +167,25 @@ func Analyze(command, initialCWD string) Analysis {
 		}
 	}
 
-	var walkStmts func(stmts []*syntax.Stmt, cwd string) string
-	var walkNode func(node syntax.Node, cwd string)
+	var walkStmts func(stmts []*syntax.Stmt, cwd workDir) workDir
+	var walkNode func(node syntax.Node, cwd workDir)
 
-	walkNode = func(node syntax.Node, cwd string) {
+	// walkCond walks the condition of an if, while or until that starts in cwd. It returns the
+	// directory its body runs in when the condition holds, and the one everything else it leads to
+	// runs in: a cd in the condition may or may not have happened there.
+	walkCond := func(cond []*syntax.Stmt, cwd workDir) (body, rest workDir) {
+		end := walkStmts(cond, cwd)
+		if end.cds == cwd.cds {
+			return cwd, cwd
+		}
+		rest = workDir{path: cwd.path, computed: true, cds: end.cds, negatedCDs: end.negatedCDs}
+		if end.negatedCDs != cwd.negatedCDs || !condImpliesCD(cond) {
+			return rest, rest
+		}
+		return end, rest
+	}
+
+	walkNode = func(node syntax.Node, cwd workDir) {
 		if node == nil {
 			return
 		}
@@ -186,11 +214,12 @@ func Analyze(command, initialCWD string) Analysis {
 		})
 	}
 
-	walkStmts = func(stmts []*syntax.Stmt, cwd string) string {
+	walkStmts = func(stmts []*syntax.Stmt, cwd workDir) workDir {
 		for _, stmt := range stmts {
 			if stmt == nil {
 				continue
 			}
+			cds := cwd.cds
 			switch x := stmt.Cmd.(type) {
 			case *syntax.CallExpr:
 				if len(x.Args) > 0 {
@@ -205,7 +234,7 @@ func Analyze(command, initialCWD string) Analysis {
 						}
 					}
 					if cmd.BaseName == "cd" {
-						cwd = applyCD(cwd, cmd.Args)
+						cwd = cwd.cd(x.Args[len(x.Args)-len(cmd.Args):])
 					}
 					// Walk arguments and assignments for nested command substitutions $(...) / backticks.
 					for _, a := range x.Args {
@@ -220,10 +249,10 @@ func Analyze(command, initialCWD string) Analysis {
 				} else if len(stmt.Redirs) > 0 {
 					// Standalone redirection like `> /etc/foo`
 					cmd := Command{
-						CWD:            cwd,
+						CWD:            cwd.path,
 						Args:           []string{},
 						NonProseArgs:   []string{},
-						Redirects:      extractRedirects(stmt.Redirs, cwd),
+						Redirects:      extractRedirects(stmt.Redirs, cwd.path),
 						PathCandidates: []string{},
 					}
 					for _, r := range cmd.Redirects {
@@ -247,14 +276,20 @@ func Analyze(command, initialCWD string) Analysis {
 			case *syntax.Block:
 				cwd = walkStmts(x.Stmts, cwd)
 			case *syntax.IfClause:
-				_ = walkStmts(x.Cond, cwd)
-				_ = walkStmts(x.Then, cwd)
+				var body workDir
+				body, cwd = walkCond(x.Cond, cwd)
+				_ = walkStmts(x.Then, body)
 				if x.Else != nil {
-					_ = walkStmts([]*syntax.Stmt{{Cmd: x.Else}}, cwd)
+					// An else is an IfClause without a condition; an elif can cd in its own.
+					cwd = walkStmts([]*syntax.Stmt{{Cmd: x.Else}}, cwd)
 				}
 			case *syntax.WhileClause:
-				_ = walkStmts(x.Cond, cwd)
-				_ = walkStmts(x.Do, cwd)
+				var body workDir
+				body, cwd = walkCond(x.Cond, cwd)
+				if x.Until {
+					body = cwd
+				}
+				_ = walkStmts(x.Do, body)
 			case *syntax.ForClause:
 				_ = walkStmts(x.Do, cwd)
 			case *syntax.CaseClause:
@@ -270,6 +305,9 @@ func Analyze(command, initialCWD string) Analysis {
 					walkNode(stmt.Cmd, cwd)
 				}
 			}
+			if stmt.Negated {
+				cwd.negatedCDs += cwd.cds - cds
+			}
 		}
 		return cwd
 	}
@@ -279,7 +317,7 @@ func Analyze(command, initialCWD string) Analysis {
 }
 
 // walkSubstitutions visits only nested CmdSubst / ProcSubst inside an AST node.
-func walkSubstitutions(node syntax.Node, cwd string, walkNode func(syntax.Node, string)) {
+func walkSubstitutions(node syntax.Node, cwd workDir, walkNode func(syntax.Node, workDir)) {
 	syntax.Walk(node, func(n syntax.Node) bool {
 		switch s := n.(type) {
 		case *syntax.CmdSubst:
@@ -297,7 +335,8 @@ func walkSubstitutions(node syntax.Node, cwd string, walkNode func(syntax.Node, 
 	})
 }
 
-func extractCall(call *syntax.CallExpr, redirs []*syntax.Redirect, cwd string) Command {
+func extractCall(call *syntax.CallExpr, redirs []*syntax.Redirect, dir workDir) Command {
+	cwd := dir.path
 	words := make([]string, 0, len(call.Args))
 	for _, w := range call.Args {
 		words = append(words, wordString(w))
@@ -340,7 +379,10 @@ func extractCall(call *syntax.CallExpr, redirs []*syntax.Redirect, cwd string) C
 	// Detect git operations cleanly from parsed argv
 	if baseName == "git" {
 		cmd.IsGit = true
-		cmd.GitOp, cmd.GitDir, cmd.GitFlags, cmd.GitArgs = parseGitArgs(args, cwd)
+		cmd.GitOp, _, cmd.GitFlags, cmd.GitArgs = parseGitArgs(args, cwd)
+		gitDir := gitWorkDir(call.Args[len(call.Args)-len(args):], dir)
+		cmd.GitDir, cmd.GitDirComputed = gitDir.path, gitDir.computed
+		cmd.GitRepo = gitRepoOverride(call, len(args), gitDir, dir)
 	}
 
 	// Collect canonical path candidates (resolving against cwd and ~ to avoid duplicate raw/resolved hits).
@@ -558,6 +600,194 @@ func parseGitArgs(args []string, cwd string) (op, dir string, flags, posArgs []s
 	return op, dir, flags, posArgs
 }
 
+// gitRepoOverride returns the repository that a git call selects with --git-dir or GIT_DIR, or nil.
+// The last nArgs words of call are git's arguments, and dir is the directory git runs in.
+func gitRepoOverride(call *syntax.CallExpr, nArgs int, dir, cwd workDir) *GitRepo {
+	var repo *GitRepo
+	set := func(w *syntax.Word, prefix string) {
+		repo = &GitRepo{}
+		if w == nil {
+			return // empty value
+		}
+		v := cwd.value(w)
+		v.s = strings.TrimPrefix(v.s, prefix)
+		if v.s == "" {
+			return
+		}
+		if to := dir.enter(v); to.computed {
+			repo.Computed = true
+		} else {
+			repo.Dir = to.path
+		}
+	}
+
+	for _, as := range call.Assigns {
+		if as.Name != nil && as.Name.Value == "GIT_DIR" {
+			set(as.Value, "")
+			repo.Computed = repo.Computed || as.Append
+		}
+	}
+	gitArgs := call.Args[len(call.Args)-nArgs:]
+	for _, w := range call.Args[:len(call.Args)-nArgs-1] {
+		s := cwd.value(w).s
+		switch {
+		case strings.HasPrefix(s, "GIT_DIR="): // env GIT_DIR=...
+			set(w, "GIT_DIR=")
+		case repo != nil && (strings.HasPrefix(s, "-") || filepath.Base(s) == "sudo"):
+			// sudo, and options such as env -i and -u, can drop the variable again.
+			repo = &GitRepo{Computed: true}
+		}
+	}
+
+	// The option wins over the environment, and the last one wins.
+	for i := 0; i < len(gitArgs); i++ {
+		s := cwd.value(gitArgs[i]).s
+		switch {
+		case strings.HasPrefix(s, "--git-dir="):
+			set(gitArgs[i], "--git-dir=")
+		case s == "--git-dir" && i+1 < len(gitArgs):
+			i++
+			set(gitArgs[i], "")
+		case s == "-C" || s == "-c" || s == "--work-tree" || s == "--namespace" || s == "--config-env":
+			i++
+		case !strings.HasPrefix(s, "-"):
+			return repo
+		}
+	}
+	return repo
+}
+
+// gitWorkDir returns the directory git runs in when it is started in cwd with args, honoring -C.
+func gitWorkDir(args []*syntax.Word, cwd workDir) workDir {
+	dir := cwd
+	for i := 0; i < len(args); i++ {
+		v := cwd.value(args[i])
+		switch {
+		case v.s == "-C" && i+1 < len(args):
+			i++
+			dir = dir.enter(cwd.value(args[i]))
+		case strings.HasPrefix(v.s, "-C"):
+			v.s = v.s[2:]
+			dir = dir.enter(v)
+		case v.s == "-c" || v.s == "--git-dir" || v.s == "--work-tree" || v.s == "--namespace" || v.s == "--config-env":
+			i++
+		case !strings.HasPrefix(v.s, "-"):
+			return dir
+		}
+	}
+	return dir
+}
+
+// condImpliesCD reports whether a condition can hold only if every cd in it ran and succeeded: each
+// cd is a member of an && chain that is the condition's last statement. `cd x || true`, `test || cd x`
+// and `cd x; true` can all hold without the cd.
+func condImpliesCD(cond []*syntax.Stmt) bool {
+	for i, st := range cond {
+		if !stmtImpliesCD(st, i == len(cond)-1) {
+			return false
+		}
+	}
+	return true
+}
+
+func stmtImpliesCD(st *syntax.Stmt, chain bool) bool {
+	if st == nil || !hasCD(st) {
+		return true
+	}
+	if !chain || st.Negated || st.Background || st.Coprocess {
+		return false
+	}
+	switch x := st.Cmd.(type) {
+	case *syntax.CallExpr:
+		return true
+	case *syntax.BinaryCmd:
+		return x.Op == syntax.AndStmt && stmtImpliesCD(x.X, true) && stmtImpliesCD(x.Y, true)
+	}
+	return false
+}
+
+// hasCD reports whether a cd command appears anywhere in node. It names the command the way
+// extractCall does, so that `command -- cd x` and `builtin cd x` count.
+func hasCD(node syntax.Node) bool {
+	found := false
+	syntax.Walk(node, func(n syntax.Node) bool {
+		call, ok := n.(*syntax.CallExpr)
+		if !ok || found || len(call.Args) == 0 {
+			return !found
+		}
+		words := make([]string, 0, len(call.Args))
+		for _, w := range call.Args {
+			words = append(words, wordString(w))
+		}
+		_, base, _ := unwrapPrefix(words[0], filepath.Base(words[0]), words[1:])
+		found = base == "cd"
+		return !found
+	})
+	return found
+}
+
+// workDir is a working directory. When computed is set it depends on runtime expansion or on whether
+// a cd succeeds, and path is only a rendering of it.
+type workDir struct {
+	path     string
+	computed bool
+
+	cds        int // how many cd commands led here
+	negatedCDs int // how many of them ran in a statement negated with !
+}
+
+// value expands w in a shell that runs in d. A word that does not expand to exactly one known field
+// is not literal.
+func (d workDir) value(w *syntax.Word) word {
+	pwd := d.path
+	if d.computed {
+		pwd = "" // $PWD is unknown
+	}
+	if f := expandWord(w, pwd); len(f) == 1 {
+		return f[0]
+	}
+	return word{s: wordString(w)}
+}
+
+// enter returns the directory that v names relative to d. An empty v names d itself.
+func (d workDir) enter(v word) workDir {
+	if v.s == "" {
+		return d
+	}
+	anchored := filepath.IsAbs(v.s) || v.s == "~" || strings.HasPrefix(v.s, "~/")
+	return workDir{
+		path:     resolveCandidate(d.path, v.s),
+		computed: !v.lit || (d.computed && !anchored),
+	}
+}
+
+// cd returns the working directory after cd runs in d with args.
+func (d workDir) cd(args []*syntax.Word) workDir {
+	to := d.cdTarget(args)
+	to.cds, to.negatedCDs = d.cds+1, d.negatedCDs
+	return to
+}
+
+func (d workDir) cdTarget(args []*syntax.Word) workDir {
+	options := true
+	for _, w := range args {
+		v := d.value(w)
+		switch {
+		case v.s == "-":
+			return workDir{path: d.path, computed: true}
+		case options && v.lit && strings.HasPrefix(v.s, "-"):
+			options = v.s != "--"
+		default:
+			return d.enter(v)
+		}
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return d
+	}
+	return d.enter(word{s: home, lit: true})
+}
+
 func applyCD(cwd string, args []string) string {
 	target := ""
 	for _, a := range args {
@@ -569,7 +799,7 @@ func applyCD(cwd string, args []string) string {
 	}
 	if target == "" {
 		if home, err := os.UserHomeDir(); err == nil {
-			return home
+			return resolveCandidate(cwd, home)
 		}
 		return cwd
 	}

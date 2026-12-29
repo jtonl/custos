@@ -29,6 +29,7 @@ type Event struct {
 // Signals holds runtime context gathered during preprocessing (e.g., current git branch, transcript metrics).
 type Signals struct {
 	CurrentBranch           string `json:"current_branch,omitempty"`
+	BranchError             string `json:"branch_error,omitempty"` // why the branch is unknown
 	GitRepoRoot             string `json:"git_repo_root,omitempty"`
 	HomeDir                 string `json:"home_dir,omitempty"`
 	ContextTokens           int    `json:"context_tokens,omitempty"`
@@ -67,7 +68,11 @@ func Build(ctx context.Context, ev Event, cfg config.Config) Input {
 	if cwd == "" {
 		cwd, _ = os.Getwd()
 	}
+	// Canonical, like the command paths that policies compare with it.
 	home, _ := os.UserHomeDir()
+	if home != "" {
+		home = ResolvePath("", home)
+	}
 
 	in := Input{
 		HookEventName: ev.HookEventName,
@@ -105,11 +110,8 @@ func Build(ctx context.Context, ev Event, cfg config.Config) Input {
 			analysis := shell.Analyze(cmdStr, cwd)
 			in.Shell = &analysis
 
-			// Populate git branch signal when a git commit/merge/push is present.
-			if gitDir := findGitMutationDir(analysis); gitDir != "" {
-				in.Signals.CurrentBranch = gitCurrentBranch(ctx, gitDir)
-				in.Signals.GitRepoRoot = gitRepoRoot(ctx, gitDir)
-			}
+			// Populate the git branch when a git commit/merge/push is present.
+			resolveGitBranches(ctx, in.Shell, &in.Signals)
 		}
 	}
 
@@ -188,22 +190,23 @@ func ResolvePath(cwd, raw string) string {
 	}
 }
 
-func findGitMutationDir(a shell.Analysis) string {
-	for _, cmd := range a.Commands {
-		if !cmd.IsGit {
+// findGitMutation returns the first git command that adds, commits, merges or pushes in the
+// repository around the directory it runs in, or nil.
+func findGitMutation(a shell.Analysis) *shell.Command {
+	for i, cmd := range a.Commands {
+		if !cmd.IsGit || cmd.GitRepo != nil {
 			continue
 		}
 		switch cmd.GitOp {
 		case "commit", "merge", "push", "add":
-			if cmd.GitDir != "" {
-				return cmd.GitDir
-			}
-			return cmd.CWD
+			return &a.Commands[i]
 		}
 	}
-	return ""
+	return nil
 }
 
+// gitCurrentBranch returns the current branch for worker_guard, which refuses a push without one, so
+// it does not tell a detached HEAD from a failed lookup.
 func gitCurrentBranch(ctx context.Context, dir string) string {
 	cctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
@@ -216,14 +219,4 @@ func gitCurrentBranch(ctx context.Context, dir string) string {
 		return "" // detached HEAD
 	}
 	return branch
-}
-
-func gitRepoRoot(ctx context.Context, dir string) string {
-	cctx, cancel := context.WithTimeout(ctx, 2*time.Second)
-	defer cancel()
-	out, err := exec.CommandContext(cctx, "git", "-C", dir, "rev-parse", "--show-toplevel").Output()
-	if err != nil {
-		return ""
-	}
-	return strings.TrimSpace(string(out))
 }

@@ -31,6 +31,16 @@ has_no_verify_flag(cmd) if {
 	contains(substring(f, 1, count(f) - 1), "n")
 }
 
+# The branch a command acts on, or why it is unknown. git_repo is set when a command acts on another
+# repository than the one the signals describe.
+branch_of(cmd) := input.signals.current_branch if not cmd.git_repo
+
+branch_of(cmd) := cmd.git_repo.branch if cmd.git_repo
+
+branch_error(cmd) := input.signals.branch_error if not cmd.git_repo
+
+branch_error(cmd) := cmd.git_repo.branch_error if cmd.git_repo
+
 # Rule 1: Block direct commit, merge, or push while on a protected branch.
 halt contains decision if {
 	cfg.enabled
@@ -39,11 +49,29 @@ halt contains decision if {
 	some cmd in input.shell.commands
 	cmd.is_git
 	cmd.git_op in {"commit", "merge", "push"}
-	is_protected_branch(input.signals.current_branch)
+	branch := branch_of(cmd)
+	is_protected_branch(branch)
 	decision := {
 		"rule_id": "CUSTOS-GIT-001",
 		"severity": "HIGH",
-		"reason": concat("", [cfg.protected_branch_message, " (current branch: ", input.signals.current_branch, ")"]),
+		"reason": concat("", [cfg.protected_branch_message, " (current branch: ", branch, ")"]),
+	}
+}
+
+# Rule 1a: Block the same operations when the branch cannot be determined.
+deny contains decision if {
+	cfg.enabled
+	count(cfg.protected_branches) > 0
+	input.hook_event_name == "PreToolUse"
+	input.tool_name == "Bash"
+	some cmd in input.shell.commands
+	cmd.is_git
+	cmd.git_op in {"commit", "merge", "push"}
+	err := branch_error(cmd)
+	decision := {
+		"rule_id": "CUSTOS-GIT-001",
+		"severity": "HIGH",
+		"reason": concat("", ["Cannot tell whether git ", cmd.git_op, " acts on a protected branch (", err, ")"]),
 	}
 }
 
