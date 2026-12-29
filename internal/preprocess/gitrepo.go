@@ -162,6 +162,10 @@ func gitRepoRoot(ctx context.Context, dir string) (string, error) {
 	return gitOutput(ctx, "-C", dir, "rev-parse", "--show-toplevel")
 }
 
+// gitWaitDelay is how long a git call may outlive its limit when a child process keeps its output
+// open.
+const gitWaitDelay = 500 * time.Millisecond
+
 // gitOutput runs one git lookup, limited to 2 s plus 500 ms for its output to close. Its error names
 // the lookup.
 func gitOutput(ctx context.Context, args ...string) (string, error) {
@@ -169,7 +173,7 @@ func gitOutput(ctx context.Context, args ...string) (string, error) {
 	defer cancel()
 	cmd := exec.CommandContext(cctx, "git", args...)
 	// Only git itself is killed at the limit; a child it started can keep the output open.
-	cmd.WaitDelay = 500 * time.Millisecond
+	cmd.WaitDelay = gitWaitDelay
 	out, err := cmd.Output()
 	if err == nil {
 		return strings.TrimSpace(string(out)), nil

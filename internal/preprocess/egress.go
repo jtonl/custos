@@ -262,7 +262,9 @@ func gitStagedDiff(ctx context.Context, dir string) string {
 	}
 	cctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
-	out, err := exec.CommandContext(cctx, "git", "-C", dir, "diff", "--cached", "--no-color").Output()
+	cmd := exec.CommandContext(cctx, "git", "-C", dir, "diff", "--cached", "--no-color")
+	cmd.WaitDelay = gitWaitDelay
+	out, err := cmd.Output()
 	if err != nil {
 		return ""
 	}

@@ -109,6 +109,14 @@ func buildCredential(ctx context.Context, ev Event, cwd string, sh *shell.Analys
 
 	if cfg.ContentDetection {
 		out.Content = contentHits(ctx, ev, sh)
+		if sh != nil {
+			for _, cmd := range sh.Commands {
+				if cmd.IsGit && cmd.GitOp == "commit" && cmd.GitDirComputed {
+					out.Unresolved = append(out.Unresolved, Unresolved{Command: "git", Reason: "staged changes were not scanned: the commit's directory is computed at run time"})
+					break
+				}
+			}
+		}
 	}
 
 	if ev.ToolName != "Bash" {

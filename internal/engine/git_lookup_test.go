@@ -163,13 +163,21 @@ func TestGitGuardLookupExitOne(t *testing.T) {
 }
 
 // TestGitGuardLookupTimeLimit runs a git whose child outlives it and holds its output open.
+// gitGuardOnly is the default configuration without the staged-diff scan of credential_guard, for
+// tests that count or time the git calls git_guard itself makes.
+func gitGuardOnly() config.Config {
+	cfg := config.Default()
+	cfg.CredentialGuard.ContentDetection = false
+	return cfg
+}
+
 func TestGitGuardLookupTimeLimit(t *testing.T) {
 	eng := newEngine(t)
 	onMain := newRepo(t, "main")
 	fakeGit(t, "sleep 10 & wait")
 
 	start := time.Now()
-	got := describe(evaluate(t, eng, config.Default(), bashEvent(onMain, "git commit -m x")))
+	got := describe(evaluate(t, eng, gitGuardOnly(), bashEvent(onMain, "git commit -m x")))
 	if elapsed := time.Since(start); elapsed > 3500*time.Millisecond {
 		t.Errorf("the lookup took %s", elapsed)
 	}
@@ -200,7 +208,7 @@ func TestGitLookupCount(t *testing.T) {
 			t.Fatal(err)
 		}
 		command := "git --git-dir=" + filepath.Join(tc.dir, ".git") + " commit -m x"
-		if got := describe(evaluate(t, eng, config.Default(), bashEvent(plain, command))); got != tc.want {
+		if got := describe(evaluate(t, eng, gitGuardOnly(), bashEvent(plain, command))); got != tc.want {
 			t.Errorf("%s: got %s, want %s", tc.name, got, tc.want)
 		}
 		calls, err := os.ReadFile(log)
@@ -388,7 +396,7 @@ func TestGitGuardComputedDirectory(t *testing.T) {
 		{"cd $W && ls", "allow"},
 	} {
 		for name, dir := range map[string]string{"no repository": plain, "feature": onFeature, "main": onMain} {
-			v := evaluate(t, eng, config.Default(), bashEvent(dir, tc.command))
+			v := evaluate(t, eng, gitGuardOnly(), bashEvent(dir, tc.command))
 			if got := describe(v); got != tc.want {
 				t.Errorf("%s from %s: got %s, want %s", tc.command, name, got, tc.want)
 			}

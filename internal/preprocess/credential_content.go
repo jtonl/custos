@@ -94,7 +94,8 @@ func contentHits(ctx context.Context, ev Event, sh *shell.Analysis) []ContentHit
 			break
 		}
 		for _, cmd := range sh.Commands {
-			if !cmd.IsGit || cmd.GitOp != "commit" {
+			// A commit in a directory computed at run time has no repository to read a diff from.
+			if !cmd.IsGit || cmd.GitOp != "commit" || cmd.GitDirComputed {
 				continue
 			}
 			dir := cmd.GitDir
@@ -130,7 +131,9 @@ func gitWorkingDiff(ctx context.Context, dir string) string {
 	}
 	cctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
-	out, err := exec.CommandContext(cctx, "git", "-C", dir, "diff", "--no-color").Output()
+	cmd := exec.CommandContext(cctx, "git", "-C", dir, "diff", "--no-color")
+	cmd.WaitDelay = gitWaitDelay
+	out, err := cmd.Output()
 	if err != nil {
 		return ""
 	}
