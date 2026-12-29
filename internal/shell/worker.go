@@ -170,7 +170,7 @@ func (w *workerWalk) call(x *syntax.CallExpr, redirs []*syntax.Redirect, cwd str
 	script, runScript := "", false
 	switch {
 	case cmd.Dynamic != "":
-	case !name.lit || strings.ContainsAny(name.s, "*?") || (repl != "" && name.s == repl):
+	case strings.ContainsAny(name.s, "*?") || (repl != "" && name.s == repl):
 		cmd.Dynamic = "command name is computed at runtime"
 	case cmd.BaseName == "eval":
 		cmd.Dynamic = "eval"

@@ -47,7 +47,7 @@ The agent must pass these variables on to its hook process. If it does not, the 
 | `CUSTOS-WORK-001` | Writes outside the worktree, `CUSTOS_WORKER_EXTRA_ROOTS`, `TMPDIR` and `extra_write_roots`; writes to `protected_worktree_paths` inside any allowed root; every recognized write when `CUSTOS_WORKER_ROOT` is missing or invalid. |
 | `CUSTOS-WORK-002` | Subcommands in `blocked_deploy_subcommands`, unless `allowed_deploy_subcommands` lists them. |
 | `CUSTOS-WORK-003` | Pushes to any other remote or branch, to a URL or path, or to a destination that cannot be determined; `--all`, `--mirror` and tag pushes; commands that redirect a remote; `gh pr merge`, `gh pr review --approve`, `gh repo delete`; `gh api` calls that are not plain `GET` or `HEAD`. |
-| `CUSTOS-WORK-004` | Starting a harness in `blocked_harnesses`; changing or removing `CUSTOS_WORKER_*`; commands that are only known at runtime, such as `eval`, `sh -c "$x"`, `$cmd` or a script piped to `sh`. |
+| `CUSTOS-WORK-004` | Starting a harness in `blocked_harnesses`; changing or removing `CUSTOS_WORKER_*`; dynamic indirection such as `eval`, `sh -c "$x"` or a script piped to `sh`. |
 
 The rules look through `timeout`, `nice`, `nohup`, `env`, `command`, `exec`, `sudo`, `time`, `stdbuf`, `setsid` and `xargs`, and into literal `sh -c` strings. The other built-in policies do not.
 
@@ -64,6 +64,7 @@ A list in your config replaces the default list. The two subcommand maps are mer
 
 - File tools (`Write`, `Edit`, `MultiEdit`, `NotebookEdit`) are checked on every call. Tools with other names, such as MCP tools, are not.
 - Bash write checks are best effort. They cover redirections and common commands such as `rm`, `cp`, `mv`, `tee` and `sed -i`. They do not see writes made by scripts, tests, build targets or other programs, or paths computed at runtime. Use an OS sandbox such as Landlock or Seatbelt as the filesystem boundary.
+- A command whose name is computed at runtime (a variable or a path containing one, such as `$S/run.sh` or `"$BIN" --flag`) is not analysed by the worker rules.
 - The GitHub rules do not see `curl` or other HTTP clients. Use a narrowly scoped token and repository rulesets as the push and merge boundary.
 
 ## Explaining a Verdict

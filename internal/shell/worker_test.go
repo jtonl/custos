@@ -61,7 +61,7 @@ func TestAnalyzeWorkerFindsRealCommand(t *testing.T) {
 
 func TestAnalyzeWorkerDynamic(t *testing.T) {
 	for _, src := range []string{
-		`eval "$x"`, "eval ls", `sh -c "$x"`, `bash -lc "ls $x"`, `$x --flag`, "$(printf ls) -l",
+		`eval "$x"`, "eval ls", `sh -c "$x"`, `bash -lc "ls $x"`,
 		"echo ls | sh", "bash -s < f", "xargs sh -c", "xargs -I{} sh -c {}", "xargs -I % % x",
 		"env -S 'ls -l'", `git "$x" origin`, "timeout 5 eval ls",
 	} {
@@ -73,6 +73,7 @@ func TestAnalyzeWorkerDynamic(t *testing.T) {
 	for _, src := range []string{
 		"bash run.sh", "bash --version", "command -v sh", `echo "$x"`, `git show "$x"`, "sh -c 'ls'", "[ -f x ]",
 		"xargs -I{} sh -c 'echo {}'",
+		`$x --flag`, `"$(printf ls) -l"`, `$S/run.sh`, `"$BIN" --version`, `S=/x; $S/tool arg`,
 	} {
 		for _, c := range AnalyzeWorker(src, "/w").Commands {
 			if c.Dynamic != "" {
