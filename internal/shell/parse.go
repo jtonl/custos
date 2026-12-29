@@ -690,24 +690,21 @@ func stmtImpliesCD(st *syntax.Stmt, chain bool) bool {
 	return false
 }
 
-// hasCD reports whether a cd command appears anywhere in node.
+// hasCD reports whether a cd command appears anywhere in node. It names the command the way
+// extractCall does, so that `command -- cd x` and `builtin cd x` count.
 func hasCD(node syntax.Node) bool {
 	found := false
 	syntax.Walk(node, func(n syntax.Node) bool {
 		call, ok := n.(*syntax.CallExpr)
-		if !ok || found {
+		if !ok || found || len(call.Args) == 0 {
 			return !found
 		}
-		for i, w := range call.Args {
-			name := wordString(w)
-			if name == "cd" {
-				found = true
-				break
-			}
-			if i > 0 || (name != "command" && name != "builtin") {
-				break
-			}
+		words := make([]string, 0, len(call.Args))
+		for _, w := range call.Args {
+			words = append(words, wordString(w))
 		}
+		_, base, _ := unwrapPrefix(words[0], filepath.Base(words[0]), words[1:])
+		found = base == "cd"
 		return !found
 	})
 	return found
