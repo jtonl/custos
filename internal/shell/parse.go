@@ -50,6 +50,8 @@ type Command struct {
 	GitConfigKeys  []string `json:"git_config_keys,omitempty"`  // keys set with git -c / --config-env
 	GitDirOverride bool     `json:"git_dir_override,omitempty"` // git --git-dir / --work-tree
 	GitRest        []string `json:"git_rest,omitempty"`         // raw arguments after the git subcommand
+	Mutates        bool     `json:"mutates,omitempty"`          // recognized as modifying files
+	Writes         []Write  `json:"writes,omitempty"`           // the locations it modifies, where known
 }
 
 // Assign is a variable assignment attached to a command or made by export/declare.

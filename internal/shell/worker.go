@@ -232,6 +232,7 @@ func (w *workerWalk) newCommand(argv []word, redirs []*syntax.Redirect, cwd stri
 		CWD:            cwd,
 		PathCandidates: []string{},
 	}
+	cmd.Writes, cmd.Mutates = redirectWrites(redirs, cwd)
 	if len(argv) == 0 {
 		return cmd
 	}
@@ -241,6 +242,11 @@ func (w *workerWalk) newCommand(argv []word, redirs []*syntax.Redirect, cwd stri
 		cmd.Args = append(cmd.Args, a.s)
 	}
 	cmd.NonProseArgs = stripProseArgs(cmd.BaseName, cmd.Args)
+	writes, mutates := commandWrites(cmd.BaseName, argv[1:])
+	cmd.Writes = slices.DeleteFunc(append(cmd.Writes, writes...), func(wr Write) bool {
+		return deviceSink.MatchString(wr.Target)
+	})
+	cmd.Mutates = cmd.Mutates || mutates
 	cmd.IsDestructive = destructiveCommands[cmd.BaseName]
 	switch cmd.BaseName {
 	case "git":

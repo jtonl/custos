@@ -102,63 +102,75 @@ func New(ctx context.Context, policyDir string) (*Engine, error) {
 	return &Engine{query: prepared}, nil
 }
 
+// Findings holds every decision returned by the policies, grouped by action.
+type Findings struct {
+	Halts    []Decision `json:"halts"`
+	Denials  []Decision `json:"denials"`
+	Blocks   []Decision `json:"blocks"`
+	Asks     []Decision `json:"asks"`
+	Warnings []Decision `json:"warnings"`
+}
+
 // Evaluate runs the compiled policies against input and collapses the decision sets into one Verdict.
 func (e *Engine) Evaluate(ctx context.Context, input preprocess.Input) (Verdict, error) {
+	f, err := e.Findings(ctx, input)
+	if err != nil {
+		return Verdict{}, err
+	}
+	return f.Verdict(), nil
+}
+
+// Findings runs the compiled policies against input and returns every matching decision.
+func (e *Engine) Findings(ctx context.Context, input preprocess.Input) (Findings, error) {
 	// Convert struct to JSON-compatible map so Rego sees exact json field tags.
 	raw, err := json.Marshal(input)
 	if err != nil {
-		return Verdict{}, fmt.Errorf("marshal input: %w", err)
+		return Findings{}, fmt.Errorf("marshal input: %w", err)
 	}
 	var inputDoc any
 	if err := json.Unmarshal(raw, &inputDoc); err != nil {
-		return Verdict{}, fmt.Errorf("unmarshal input: %w", err)
+		return Findings{}, fmt.Errorf("unmarshal input: %w", err)
 	}
 
 	rs, err := e.query.Eval(ctx, rego.EvalInput(inputDoc))
 	if err != nil {
-		return Verdict{}, fmt.Errorf("evaluate policies: %w", err)
+		return Findings{}, fmt.Errorf("evaluate policies: %w", err)
 	}
 	if len(rs) == 0 || len(rs[0].Expressions) == 0 {
-		return Verdict{}, fmt.Errorf("empty evaluation result from policy engine")
+		return Findings{}, fmt.Errorf("empty evaluation result from policy engine")
 	}
 
 	valBytes, err := json.Marshal(rs[0].Expressions[0].Value)
 	if err != nil {
-		return Verdict{}, fmt.Errorf("marshal evaluation output: %w", err)
+		return Findings{}, fmt.Errorf("marshal evaluation output: %w", err)
 	}
-	var buckets struct {
-		Halts    []Decision `json:"halts"`
-		Denials  []Decision `json:"denials"`
-		Blocks   []Decision `json:"blocks"`
-		Asks     []Decision `json:"asks"`
-		Warnings []Decision `json:"warnings"`
+	var f Findings
+	if err := json.Unmarshal(valBytes, &f); err != nil {
+		return Findings{}, fmt.Errorf("decode evaluation buckets: %w", err)
 	}
-	if err := json.Unmarshal(valBytes, &buckets); err != nil {
-		return Verdict{}, fmt.Errorf("decode evaluation buckets: %w", err)
-	}
-
-	sortDecisions := func(ds []Decision) []Decision {
+	for _, ds := range [][]Decision{f.Halts, f.Denials, f.Blocks, f.Asks, f.Warnings} {
 		sort.Slice(ds, func(i, j int) bool {
 			if ds[i].RuleID != ds[j].RuleID {
 				return ds[i].RuleID < ds[j].RuleID
 			}
 			return ds[i].Reason < ds[j].Reason
 		})
-		return ds
 	}
+	return f, nil
+}
 
-	warnings := sortDecisions(buckets.Warnings)
-
+// Verdict applies the precedence halt > deny > block > ask > allow.
+func (f Findings) Verdict() Verdict {
 	switch {
-	case len(buckets.Halts) > 0:
-		return Verdict{Action: "halt", Decisions: sortDecisions(buckets.Halts), Warnings: warnings}, nil
-	case len(buckets.Denials) > 0:
-		return Verdict{Action: "deny", Decisions: sortDecisions(buckets.Denials), Warnings: warnings}, nil
-	case len(buckets.Blocks) > 0:
-		return Verdict{Action: "deny", Decisions: sortDecisions(buckets.Blocks), Warnings: warnings}, nil
-	case len(buckets.Asks) > 0:
-		return Verdict{Action: "ask", Decisions: sortDecisions(buckets.Asks), Warnings: warnings}, nil
+	case len(f.Halts) > 0:
+		return Verdict{Action: "halt", Decisions: f.Halts, Warnings: f.Warnings}
+	case len(f.Denials) > 0:
+		return Verdict{Action: "deny", Decisions: f.Denials, Warnings: f.Warnings}
+	case len(f.Blocks) > 0:
+		return Verdict{Action: "deny", Decisions: f.Blocks, Warnings: f.Warnings}
+	case len(f.Asks) > 0:
+		return Verdict{Action: "ask", Decisions: f.Asks, Warnings: f.Warnings}
 	default:
-		return Verdict{Action: "allow", Warnings: warnings}, nil
+		return Verdict{Action: "allow", Warnings: f.Warnings}
 	}
 }

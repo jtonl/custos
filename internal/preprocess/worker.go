@@ -21,6 +21,7 @@ type Worker struct {
 	Branch    string          `json:"branch"`
 	RemoteURL string          `json:"remote_url"`
 	Shell     *shell.Analysis `json:"shell,omitempty"`
+	Writes    []WorkerWrite   `json:"writes"`
 }
 
 func buildWorker(ctx context.Context, ev Event, cwd string, cfg config.WorkerGuardConfig) *Worker {
@@ -32,12 +33,20 @@ func buildWorker(ctx context.Context, ev Event, cwd string, cfg config.WorkerGua
 		Mode:      mode,
 		Branch:    strings.TrimPrefix(strings.TrimSpace(os.Getenv("CUSTOS_WORKER_BRANCH")), "refs/heads/"),
 		RemoteURL: strings.TrimSpace(os.Getenv("CUSTOS_WORKER_REMOTE_URL")),
+		Writes:    []WorkerWrite{},
 	}
-	root, err := canonicalRoot(os.Getenv("CUSTOS_WORKER_ROOT"))
+	rawRoot := os.Getenv("CUSTOS_WORKER_ROOT")
+	root, err := canonicalRoot(rawRoot)
 	if err != nil {
 		w.RootError = err.Error()
 	}
 	w.Root = root
+	scope := newWriteScope(root, rawRoot, cfg.ExtraWriteRoots)
+
+	switch ev.ToolName {
+	case "Write", "Edit", "MultiEdit", "NotebookEdit":
+		w.Writes = scope.fileToolWrites(ev, cwd)
+	}
 
 	if ev.ToolName == "Bash" {
 		// Codex passes the command's directory separately from the session's.
@@ -47,6 +56,13 @@ func buildWorker(ctx context.Context, ev Event, cwd string, cfg config.WorkerGua
 		if cmd, ok := ev.ToolInput["command"].(string); ok {
 			analysis := shell.AnalyzeWorker(cmd, cwd)
 			w.Shell = &analysis
+			w.Writes = append(w.Writes, scope.shellWrites(analysis)...)
+			// A Codex exec call can apply a patch next to the commands it runs.
+			if src, ok := ev.ToolInput["raw_exec"].(string); ok {
+				for _, p := range patchPaths(src) {
+					w.Writes = append(w.Writes, scope.check("apply_patch", cwd, p, false))
+				}
+			}
 		} else {
 			w.Shell = &shell.Analysis{ParseError: "no command string in tool input", Commands: []shell.Command{}}
 		}
