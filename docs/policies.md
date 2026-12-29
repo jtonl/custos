@@ -35,6 +35,7 @@ The dispatcher sets the scope in the environment of the agent process it starts:
 |---|---|
 | `CUSTOS_WORKER_MODE=1` | Turns the rules on. |
 | `CUSTOS_WORKER_ROOT` | Absolute path of the worktree the worker may modify. |
+| `CUSTOS_WORKER_EXTRA_ROOTS` | Optional colon-separated list of additional absolute directories the worker may write to. Entries that are empty, relative, do not resolve to a directory, or resolve to `/` or the user's home directory are ignored and surfaced in the policy input as rejected entries; they grant nothing and do not block other valid writes. |
 | `CUSTOS_WORKER_BRANCH` | The only branch the worker may push. |
 | `CUSTOS_WORKER_REMOTE_URL` | The only URL the worker may push to. It must equal the output of `git remote get-url --push <remote>`. If unset, only the remote named `origin` is accepted, whatever its URL. |
 
@@ -43,7 +44,7 @@ The agent must pass these variables on to its hook process. If it does not, the 
 | Rule | Denies |
 |---|---|
 | `CUSTOS-WORK-000` | Bash commands that cannot be parsed. |
-| `CUSTOS-WORK-001` | Writes outside the worktree, `TMPDIR` and `extra_write_roots`; writes to `protected_worktree_paths` inside the worktree; every recognized write when `CUSTOS_WORKER_ROOT` is missing or invalid. |
+| `CUSTOS-WORK-001` | Writes outside the worktree, `CUSTOS_WORKER_EXTRA_ROOTS`, `TMPDIR` and `extra_write_roots`; writes to `protected_worktree_paths` inside any allowed root; every recognized write when `CUSTOS_WORKER_ROOT` is missing or invalid. |
 | `CUSTOS-WORK-002` | Subcommands in `blocked_deploy_subcommands`, unless `allowed_deploy_subcommands` lists them. |
 | `CUSTOS-WORK-003` | Pushes to any other remote or branch, to a URL or path, or to a destination that cannot be determined; `--all`, `--mirror` and tag pushes; commands that redirect a remote; `gh pr merge`, `gh pr review --approve`, `gh repo delete`; `gh api` calls that are not plain `GET` or `HEAD`. |
 | `CUSTOS-WORK-004` | Starting a harness in `blocked_harnesses`; changing or removing `CUSTOS_WORKER_*`; commands that are only known at runtime, such as `eval`, `sh -c "$x"`, `$cmd` or a script piped to `sh`. |

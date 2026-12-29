@@ -38,6 +38,16 @@ func TestExplain(t *testing.T) {
 	if !strings.Contains(out, "verdict: halt\n") || !strings.Contains(out, "[CUSTOS-PATH-001]") || !strings.Contains(out, "[CUSTOS-WORK-001]") {
 		t.Errorf("redirect to a system path: %s", out)
 	}
+
+	extra := t.TempDir()
+	target := filepath.Join(extra, "report.md")
+	if out := runExplainCLI(t, "--config", cfg, "cat > "+target); !strings.Contains(out, "verdict: deny\n") || !strings.Contains(out, "[CUSTOS-WORK-001]") {
+		t.Errorf("redirect outside extra roots: %s", out)
+	}
+	t.Setenv("CUSTOS_WORKER_EXTRA_ROOTS", extra)
+	if out := runExplainCLI(t, "--config", cfg, "cat > "+target); !strings.Contains(out, "verdict: allow\n") || strings.Contains(out, "CUSTOS-") {
+		t.Errorf("redirect inside CUSTOS_WORKER_EXTRA_ROOTS: %s", out)
+	}
 }
 
 func TestExplainActionPrecedence(t *testing.T) {

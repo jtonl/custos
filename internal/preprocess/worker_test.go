@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"github.com/jtonl/custos/internal/config"
@@ -60,5 +61,50 @@ func TestWorkerEnvironmentCapture(t *testing.T) {
 		if w := buildWorkerInput(t, true); w != nil {
 			t.Errorf("mode %q still captured %+v", mode, w)
 		}
+	}
+}
+
+func TestWorkerExtraRoots(t *testing.T) {
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := filepath.Join(dir, "root")
+	realA := filepath.Join(dir, "real-a")
+	linkA := filepath.Join(dir, "link-a")
+	realB := filepath.Join(dir, "real-b")
+	file := filepath.Join(dir, "file")
+	home := filepath.Join(dir, "home")
+	for _, d := range []string{root, realA, realB, home} {
+		if err := os.Mkdir(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink(realA, linkA); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(file, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", home)
+	t.Setenv("CUSTOS_WORKER_MODE", "1")
+	t.Setenv("CUSTOS_WORKER_ROOT", root)
+	t.Setenv("CUSTOS_WORKER_EXTRA_ROOTS", "")
+
+	w := buildWorkerInput(t, true)
+	if len(w.ExtraRoots) != 0 || len(w.RejectedExtraRoots) != 0 {
+		t.Fatalf("empty extra roots: got accepted=%v rejected=%v", w.ExtraRoots, w.RejectedExtraRoots)
+	}
+
+	missing := filepath.Join(dir, "missing")
+	t.Setenv("CUSTOS_WORKER_EXTRA_ROOTS", linkA+"::relative/dir:"+missing+":"+file+":/:"+home+":"+realB)
+	w = buildWorkerInput(t, true)
+	wantAccepted := []string{realA, realB}
+	wantRejected := []string{"", "relative/dir", missing, file, "/", home}
+	if !slices.Equal(w.ExtraRoots, wantAccepted) {
+		t.Errorf("accepted: got %v, want %v", w.ExtraRoots, wantAccepted)
+	}
+	if !slices.Equal(w.RejectedExtraRoots, wantRejected) {
+		t.Errorf("rejected: got %v, want %v", w.RejectedExtraRoots, wantRejected)
 	}
 }

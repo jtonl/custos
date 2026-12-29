@@ -29,12 +29,13 @@ type writeScope struct {
 	writable []string
 }
 
-func newWriteScope(root, rawRoot string, extra []string) writeScope {
+func newWriteScope(root, rawRoot string, envExtra, cfgExtra []string) writeScope {
 	s := writeScope{root: root, rawRoot: filepath.Clean(rawRoot)}
 	if root != "" {
 		s.writable = append(s.writable, root)
 	}
-	for _, dir := range append([]string{os.Getenv("TMPDIR")}, extra...) {
+	s.writable = append(s.writable, envExtra...)
+	for _, dir := range append([]string{os.Getenv("TMPDIR")}, cfgExtra...) {
 		if dir = expandHome(dir); filepath.IsAbs(dir) {
 			s.writable = append(s.writable, followSymlinks(dir))
 		}
@@ -60,12 +61,14 @@ func (s writeScope) check(command, cwd, raw string, tree bool) WorkerWrite {
 			w.Inside = false
 		}
 	}
+	relRoots := s.writable
 	if s.root != "" {
-		for _, c := range append(resolved, lexical) {
-			for _, root := range []string{s.root, s.rawRoot} {
-				if rel, ok := relativeTo(root, c); ok && !slices.Contains(w.Rels, rel) {
-					w.Rels = append(w.Rels, rel)
-				}
+		relRoots = append(slices.Clone(s.writable), s.rawRoot)
+	}
+	for _, c := range append(resolved, lexical) {
+		for _, root := range relRoots {
+			if rel, ok := relativeTo(root, c); ok && !slices.Contains(w.Rels, rel) {
+				w.Rels = append(w.Rels, rel)
 			}
 		}
 	}

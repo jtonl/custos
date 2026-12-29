@@ -221,6 +221,66 @@ func TestWorkerGuardFileTools(t *testing.T) {
 	expectAllowed(t, eng, fileEvent("Write", root, outside+"/x"))
 }
 
+func TestWorkerGuardExtraRoots(t *testing.T) {
+	root := setWorkerEnv(t)
+	eng := newEngine(t)
+	dirA, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	dirB, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	dirC, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	symlink(t, dirC, filepath.Join(dirA, "to-c"))
+	t.Setenv("CUSTOS_WORKER_EXTRA_ROOTS", dirA+":"+dirB)
+
+	expectAllowed(t, eng, fileEvent("Write", root, filepath.Join(dirA, "out.txt")))
+	expectAllowed(t, eng, fileEvent("Edit", root, filepath.Join(dirB, "notes.md")))
+	expectAllowed(t, eng, bashEvent(root, "cat > "+filepath.Join(dirA, "report.md")))
+	expectAllowed(t, eng, bashEvent(root, "mkdir -p "+filepath.Join(dirB, "x")+" && cp f "+filepath.Join(dirB, "x")+"/"))
+	expectAllowed(t, eng, bashEvent(root, "rm -rf "+filepath.Join(dirA, "old")))
+
+	for _, ev := range []preprocess.Event{
+		fileEvent("Write", root, filepath.Join(dirC, "x")),
+		fileEvent("Write", root, filepath.Join(dirA, ".claude/settings.local.json")),
+		fileEvent("Write", root, filepath.Join(dirA, "to-c/x")),
+	} {
+		expectDenied(t, eng, ev, "CUSTOS-WORK-001", "allow")
+	}
+
+	for _, c := range []string{
+		"CUSTOS_WORKER_EXTRA_ROOTS=/ ls",
+		"export CUSTOS_WORKER_EXTRA_ROOTS=/",
+	} {
+		expectDenied(t, eng, bashEvent(root, c), "CUSTOS-WORK-004", "allow")
+	}
+
+	home, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", home)
+	missing := filepath.Join(dirC, "missing")
+	for _, tc := range []struct {
+		env    string
+		target string
+	}{
+		{"relative/dir", filepath.Join(dirC, "relative/dir/x")},
+		{"/", "/tmp/custos-extra-root-test-denied"},
+		{home, filepath.Join(home, "x")},
+		{missing, filepath.Join(missing, "x")},
+	} {
+		t.Setenv("CUSTOS_WORKER_EXTRA_ROOTS", tc.env)
+		expectDenied(t, eng, fileEvent("Write", root, tc.target), "CUSTOS-WORK-001", "allow")
+		expectAllowed(t, eng, fileEvent("Write", root, filepath.Join(root, "ok.txt")))
+	}
+}
+
 func TestWorkerGuardInvalidRoot(t *testing.T) {
 	root := setWorkerEnv(t)
 	eng := newEngine(t)
