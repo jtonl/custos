@@ -47,6 +47,23 @@ halt contains decision if {
 	}
 }
 
+# Rule 1a: Block the same operations when the branch cannot be determined.
+deny contains decision if {
+	cfg.enabled
+	count(cfg.protected_branches) > 0
+	input.hook_event_name == "PreToolUse"
+	input.tool_name == "Bash"
+	some cmd in input.shell.commands
+	cmd.is_git
+	cmd.git_op in {"commit", "merge", "push"}
+	err := input.signals.branch_error
+	decision := {
+		"rule_id": "CUSTOS-GIT-001",
+		"severity": "HIGH",
+		"reason": concat("", ["Cannot tell whether git ", cmd.git_op, " acts on a protected branch (", err, ")"]),
+	}
+}
+
 # Rule 1b: Block explicit refspec pushes to a protected branch even from another branch.
 halt contains decision if {
 	cfg.enabled

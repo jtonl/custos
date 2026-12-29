@@ -1,0 +1,114 @@
+package preprocess
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/jtonl/custos/internal/shell"
+)
+
+// findGitRepo returns the nearest directory at or above dir that holds a .git directory or file, or
+// "" when there is none. With bare set, a bare repository counts as well. It does not run git,
+// whose exit code cannot tell "not a repository" from a repository that git refuses to read. An
+// error means that the walk could not tell.
+func findGitRepo(dir string, bare bool) (string, error) {
+	abs, err := filepath.Abs(dir)
+	if err != nil {
+		return "", fmt.Errorf("find the repository of %s: %w", dir, err)
+	}
+	// Parents that do not exist yet are passed over like parents without a .git.
+	for cur := ResolvePath("", abs); ; {
+		_, err := os.Stat(filepath.Join(cur, ".git"))
+		if err == nil || (bare && isBareRepo(cur)) {
+			return cur, nil
+		}
+		if !errors.Is(err, fs.ErrNotExist) && !errors.Is(err, syscall.ENOTDIR) {
+			return "", fmt.Errorf("find the repository of %s: %w", dir, err)
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return "", nil
+		}
+		cur = parent
+	}
+}
+
+func isBareRepo(dir string) bool {
+	for _, name := range []string{"HEAD", "objects", "refs"} {
+		if _, err := os.Stat(filepath.Join(dir, name)); err != nil {
+			return false
+		}
+	}
+	return true
+}
+
+// resolveGitBranches looks up the branch behind the git commands in a. The first one decides the
+// signals.
+func resolveGitBranches(ctx context.Context, a *shell.Analysis, s *Signals) {
+	dir := findGitMutationDir(*a)
+	if dir == "" {
+		return
+	}
+	// A GIT_DIR inherited by the hook applies to the command too, wherever it runs.
+	if _, inherited := os.LookupEnv("GIT_DIR"); !inherited {
+		root, err := findGitRepo(dir, true)
+		if err != nil {
+			s.BranchError = err.Error()
+			return
+		}
+		if root == "" {
+			return
+		}
+		dir = root
+	}
+	branch, err := gitHeadBranch(ctx, "-C", dir)
+	if err != nil {
+		s.BranchError = err.Error()
+		return
+	}
+	s.CurrentBranch = branch
+	s.GitRepoRoot, _ = gitRepoRoot(ctx, dir)
+}
+
+// gitHeadBranch returns the branch checked out in the repository that the global git options
+// select, including a branch without commits. It returns "" for a detached HEAD.
+func gitHeadBranch(ctx context.Context, repo ...string) (string, error) {
+	ref, err := gitOutput(ctx, append(repo, "symbolic-ref", "--quiet", "HEAD")...)
+	var exit *exec.ExitError
+	if errors.As(err, &exit) && exit.ExitCode() == 1 {
+		return "", nil // detached
+	}
+	return strings.TrimPrefix(ref, "refs/heads/"), err
+}
+
+func gitRepoRoot(ctx context.Context, dir string) (string, error) {
+	return gitOutput(ctx, "-C", dir, "rev-parse", "--show-toplevel")
+}
+
+// gitOutput runs one git lookup, limited to 2 s. Its error names the lookup.
+func gitOutput(ctx context.Context, args ...string) (string, error) {
+	cctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(cctx, "git", args...).Output()
+	if err == nil {
+		return strings.TrimSpace(string(out)), nil
+	}
+	lookup := "git " + strings.Join(args, " ")
+	if cctx.Err() != nil {
+		return "", fmt.Errorf("%s did not finish: %w", lookup, cctx.Err())
+	}
+	var exit *exec.ExitError
+	if errors.As(err, &exit) && len(exit.Stderr) > 0 {
+		msg, _, _ := strings.Cut(strings.TrimSpace(string(exit.Stderr)), "\n")
+		return "", fmt.Errorf("%s failed: %w: %s", lookup, err, msg)
+	}
+	return "", fmt.Errorf("%s failed: %w", lookup, err)
+}

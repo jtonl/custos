@@ -34,8 +34,9 @@ Every `PreToolUse` event is evaluated in two steps: **ownership resolution** fol
 
 `custos` determines whether the target repository belongs to `own_owners`:
 
-- **File writes (`Edit`, `Write`, `MultiEdit`, `NotebookEdit`):** Resolves the canonical file path, locates its git root (`git rev-parse --show-toplevel`), and parses the owner from `git remote get-url origin` (supporting both SCP-style SSH `git@host:owner/repo.git` and URL-style `https://` / `ssh://` remotes).
-  - Files **outside** any git repository (e.g. `/tmp` scratch files) are exempt.
+- **File writes (`Edit`, `Write`, `MultiEdit`, `NotebookEdit`):** Resolves the canonical file path, walks up its parent directories for a `.git` directory or file, reads the git root (`git rev-parse --show-toplevel`), and parses the owner from `git remote get-url origin` (supporting both SCP-style SSH `git@host:owner/repo.git` and URL-style `https://` / `ssh://` remotes).
+  - Files with no `.git` in any parent directory (e.g. `/tmp` scratch files) are exempt, and git is not run for them.
+  - Files whose repository **cannot be determined** are denied, whatever their content. This happens when a parent directory cannot be read, or when git times out or refuses the repository (for example because of dubious ownership or a corrupt `.git`).
   - Files **inside** a git repository with no resolvable `origin` remote are treated as **not owned** (fail-safe).
 - **`git commit`:** Uses the effective repository directory tracked by the Bash AST (`cd` chains and `git -C`) and resolves its `origin` owner.
 - **`gh` CLI commands:** Parses `-R` / `--repo` (e.g. `owner/repo` or `github.com/owner/repo`) from the command's AST arguments, falling back to `origin` in the effective working directory.

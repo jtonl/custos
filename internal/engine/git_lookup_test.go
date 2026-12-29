@@ -1,0 +1,177 @@
+package engine_test
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/jtonl/custos/internal/config"
+	"github.com/jtonl/custos/internal/engine"
+	"github.com/jtonl/custos/internal/preprocess"
+)
+
+// newRepo creates a repository with one commit on branch.
+func newRepo(t *testing.T, branch string) string {
+	t.Helper()
+	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	dir := realTempDir(t)
+	git(t, dir, "init", "-q", "-b", branch)
+	git(t, dir, "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "--allow-empty", "-m", "x")
+	return dir
+}
+
+// evaluateNoGit evaluates ev with every git lookup failing: git does not start under a canceled
+// context.
+func evaluateNoGit(t *testing.T, eng *engine.Engine, cfg config.Config, ev preprocess.Event) engine.Verdict {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	v, err := eng.Evaluate(context.Background(), preprocess.Build(ctx, ev, cfg))
+	if err != nil {
+		t.Fatalf("Evaluate: %v", err)
+	}
+	return v
+}
+
+func TestGitGuardBranchLookup(t *testing.T) {
+	eng := newEngine(t)
+	cfg := config.Default()
+	disabled := config.Default()
+	disabled.GitGuard.Enabled = false
+	unprotected := config.Default()
+	unprotected.GitGuard.ProtectedBranches = []string{}
+
+	plain := realTempDir(t)
+	onMain, onFeature := newRepo(t, "main"), newRepo(t, "feat/x")
+	sameNameTag := newRepo(t, "main")
+	git(t, sameNameTag, "tag", "main")
+	detached := newRepo(t, "main")
+	git(t, detached, "checkout", "-q", "--detach")
+	unbornMain, unbornFeature := realTempDir(t), realTempDir(t)
+	git(t, unbornMain, "init", "-q", "-b", "main")
+	git(t, unbornFeature, "init", "-q", "-b", "feat/x")
+	bare := realTempDir(t)
+	git(t, bare, "init", "-q", "--bare", "-b", "main")
+	corrupt := realTempDir(t)
+	if err := os.Mkdir(filepath.Join(corrupt, ".git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(plain, "link")
+	if err := os.Symlink(onMain, link); err != nil {
+		t.Fatal(err)
+	}
+
+	const halted, denied = "halt:CUSTOS-GIT-001", "deny:CUSTOS-GIT-001"
+	for _, tc := range []struct {
+		name, dir, command string
+		cfg                config.Config
+		want, wantNoGit    string // wantNoGit: with every lookup failing
+	}{
+		{"protected branch", onMain, "git commit -m x", cfg, halted, denied},
+		{"merge", onMain, "git merge other", cfg, halted, denied},
+		{"push", onMain, "git push", cfg, halted, denied},
+		{"feature branch", onFeature, "git commit -m x", cfg, "allow", denied},
+		{"git -C", onFeature, "git -C " + onMain + " commit -m x", cfg, halted, denied},
+		{"tag named like the branch", sameNameTag, "git commit -m x", cfg, halted, denied},
+		{"symlinked directory", link, "git commit -m x", cfg, halted, denied},
+		{"directory not created yet", onMain, "mkdir a && cd a && git commit -m x", cfg, halted, denied},
+		{"detached HEAD", detached, "git commit -m x", cfg, "allow", denied},
+		{"no commits, protected", unbornMain, "git commit -m x", cfg, halted, denied},
+		{"no commits, feature", unbornFeature, "git commit -m x", cfg, "allow", denied},
+		{"bare repository", bare, "git push origin feat/x", cfg, halted, denied},
+		{"corrupt repository", corrupt, "git commit -m x", cfg, denied, denied},
+		{"no .git in any parent", plain, "git commit -m x", cfg, "allow", "allow"},
+		{"other git command", onMain, "git status", cfg, "allow", "allow"},
+		{"git add", onMain, "git add x", cfg, "allow", "allow"},
+		{"git_guard disabled", onMain, "git commit -m x", disabled, "allow", "allow"},
+		{"no protected branches", onMain, "git commit -m x", unprotected, "allow", "allow"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := describe(evaluate(t, eng, tc.cfg, bashEvent(tc.dir, tc.command))); got != tc.want {
+				t.Errorf("got %s, want %s", got, tc.want)
+			}
+			if got := describe(evaluateNoGit(t, eng, tc.cfg, bashEvent(tc.dir, tc.command))); got != tc.wantNoGit {
+				t.Errorf("failing lookups: got %s, want %s", got, tc.wantNoGit)
+			}
+		})
+	}
+
+	t.Run("the reason names the lookup", func(t *testing.T) {
+		v := evaluateNoGit(t, eng, cfg, bashEvent(onMain, "git commit -m x"))
+		if len(v.Decisions) != 1 || !strings.Contains(v.Decisions[0].Reason, "symbolic-ref") {
+			t.Errorf("got %+v", v)
+		}
+	})
+	t.Run("inherited GIT_DIR", func(t *testing.T) {
+		t.Setenv("GIT_DIR", filepath.Join(onMain, ".git"))
+		if got := describe(evaluate(t, eng, cfg, bashEvent(plain, "git commit -m x"))); got != halted {
+			t.Errorf("got %s, want %s", got, halted)
+		}
+	})
+}
+
+func TestEgressGuardRepositoryLookup(t *testing.T) {
+	eng := newEngine(t)
+	enabled := config.Default()
+	enabled.EgressGuard.Enabled = true
+	enabled.EgressGuard.OwnOwners = []string{"acme"}
+	enabled.EgressGuard.PrivatePatterns = []string{"internal-notes/"}
+
+	plain, noOrigin, own := realTempDir(t), newRepo(t, "feat/x"), newRepo(t, "feat/x")
+	git(t, own, "remote", "add", "origin", "https://github.com/acme/app.git")
+	corrupt, loop := realTempDir(t), realTempDir(t)
+	if err := os.Mkdir(filepath.Join(corrupt, ".git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// A stat error other than "does not exist", which also applies to root.
+	if err := os.Symlink(".git", filepath.Join(loop, ".git")); err != nil {
+		t.Fatal(err)
+	}
+
+	write := func(tool, dir string) preprocess.Event {
+		path := filepath.Join(dir, "new", "sub", "a.md")
+		return preprocess.Event{HookEventName: "PreToolUse", ToolName: tool, CWD: dir, ToolInput: map[string]any{
+			"file_path": path, "content": "see internal-notes/a.md", "new_string": "see internal-notes/a.md", "new_source": "see internal-notes/a.md",
+			"edits": []any{map[string]any{"file_path": path, "new_string": "see internal-notes/a.md"}},
+		}}
+	}
+	const denied = "deny:CUSTOS-EGRESS-001"
+	for _, tc := range []struct{ name, dir, want, wantNoGit string }{
+		{"no .git in any parent", plain, "allow", "allow"},
+		{"own repository", own, "allow", denied},
+		{"unresolved origin is not owned", noOrigin, denied, denied},
+		{"corrupt repository", corrupt, denied, denied},
+		{"stat error", loop, denied, denied},
+	} {
+		for _, tool := range []string{"Write", "Edit", "MultiEdit", "NotebookEdit"} {
+			t.Run(tc.name+"/"+tool, func(t *testing.T) {
+				if got := describe(evaluate(t, eng, enabled, write(tool, tc.dir))); got != tc.want {
+					t.Errorf("got %s, want %s", got, tc.want)
+				}
+				v := evaluateNoGit(t, eng, enabled, write(tool, tc.dir))
+				if got := describe(v); got != tc.wantNoGit {
+					t.Errorf("failing lookups: got %s, want %s", got, tc.wantNoGit)
+				}
+				if tc.dir == own && !strings.Contains(v.Decisions[0].Reason, "rev-parse --show-toplevel") {
+					t.Errorf("reason does not name the lookup: %+v", v)
+				}
+				if got := describe(evaluateNoGit(t, eng, config.Default(), write(tool, tc.dir))); got != "allow" {
+					t.Errorf("egress_guard disabled: got %s", got)
+				}
+			})
+		}
+	}
+
+	t.Run("dubious ownership", func(t *testing.T) {
+		t.Setenv("GIT_TEST_ASSUME_DIFFERENT_OWNER", "1")
+		if got := describe(evaluate(t, eng, enabled, write("Write", own))); got != denied {
+			t.Errorf("write: got %s, want %s", got, denied)
+		}
+		if got := describe(evaluate(t, eng, config.Default(), bashEvent(own, "git commit -m x"))); got != "deny:CUSTOS-GIT-001" {
+			t.Errorf("commit: got %s", got)
+		}
+	})
+}

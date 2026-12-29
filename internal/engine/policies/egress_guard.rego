@@ -61,6 +61,19 @@ deny contains decision if {
 	}
 }
 
+# Layer 1c: File writes when the file's repository cannot be determined.
+deny contains decision if {
+	cfg.enabled
+	input.hook_event_name == "PreToolUse"
+	input.tool_name in {"Edit", "Write", "MultiEdit", "NotebookEdit"}
+	err := input.egress.file_repo_error
+	decision := {
+		"rule_id": "CUSTOS-EGRESS-001",
+		"severity": "HIGH",
+		"reason": concat("", ["Cannot tell which repository the file belongs to (", err, ")"]),
+	}
+}
+
 # Layer 2: git commit message or staged diff in a non-own or public repository.
 deny contains decision if {
 	cfg.enabled
