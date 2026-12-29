@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jtonl/custos/internal/config"
 	"github.com/jtonl/custos/internal/engine"
@@ -158,6 +159,22 @@ func TestGitGuardLookupExitOne(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestGitGuardLookupTimeLimit runs a git whose child outlives it and holds its output open.
+func TestGitGuardLookupTimeLimit(t *testing.T) {
+	eng := newEngine(t)
+	onMain := newRepo(t, "main")
+	fakeGit(t, "sleep 10 & wait")
+
+	start := time.Now()
+	got := describe(evaluate(t, eng, config.Default(), bashEvent(onMain, "git commit -m x")))
+	if elapsed := time.Since(start); elapsed > 3500*time.Millisecond {
+		t.Errorf("the lookup took %s", elapsed)
+	}
+	if want := "deny:CUSTOS-GIT-001"; got != want {
+		t.Errorf("got %s, want %s", got, want)
 	}
 }
 

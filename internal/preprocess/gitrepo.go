@@ -119,11 +119,15 @@ func gitRepoRoot(ctx context.Context, dir string) (string, error) {
 	return gitOutput(ctx, "-C", dir, "rev-parse", "--show-toplevel")
 }
 
-// gitOutput runs one git lookup, limited to 2 s. Its error names the lookup.
+// gitOutput runs one git lookup, limited to 2 s plus 500 ms for its output to close. Its error names
+// the lookup.
 func gitOutput(ctx context.Context, args ...string) (string, error) {
 	cctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
-	out, err := exec.CommandContext(cctx, "git", args...).Output()
+	cmd := exec.CommandContext(cctx, "git", args...)
+	// Only git itself is killed at the limit; a child it started can keep the output open.
+	cmd.WaitDelay = 500 * time.Millisecond
+	out, err := cmd.Output()
 	if err == nil {
 		return strings.TrimSpace(string(out)), nil
 	}
