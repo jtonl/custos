@@ -66,6 +66,9 @@ var (
 	varRef       = regexp.MustCompile(`\$\{([A-Za-z_][A-Za-z0-9_]*)\}|\$([A-Za-z_][A-Za-z0-9_]*)`)
 	envRef       = regexp.MustCompile(`\$\{([A-Za-z_][A-Za-z0-9_]*)([^}]*)\}|\$([A-Za-z_][A-Za-z0-9_]*)`)
 	codeLiteral  = regexp.MustCompile(`'([^'\n]{1,512})'|"([^"\n]{1,512})"`)
+	envAccess    = regexp.MustCompile(`environ|getenv|process\.env|Deno\.env|ENV\[|\$ENV\{|%ENV|ENV\.fetch`)
+	envDumpCode  = regexp.MustCompile(`print\(\s*(?:dict\(\s*)?os\.environ\s*\)|console\.log\(\s*process\.env\s*\)|\bp(?:uts|p)?\s+ENV\s*$`)
+	upperName    = regexp.MustCompile(`[A-Z][A-Z0-9_]{2,}`)
 	interpreters = regexp.MustCompile(`^(python[0-9.]*|node|nodejs|perl|ruby|php|deno|bun|lua|Rscript)$`)
 	shellNames   = map[string]bool{"sh": true, "bash": true, "dash": true, "zsh": true, "ksh": true, "ash": true}
 	codeFlags    = map[string]bool{"-c": true, "-e": true, "-E": true, "-p": true, "-r": true, "--eval": true, "--print": true}
@@ -336,6 +339,7 @@ func (p *credPass) inlineCode(cmd shell.Command, args []string, depth int) {
 			}
 		}
 		for _, src := range code {
+			p.codeEnvironment(cmd, src)
 			for _, m := range codeLiteral.FindAllStringSubmatch(src, 64) {
 				lit := m[1] + m[2]
 				if strings.ContainsAny(lit, " \t") {
@@ -343,6 +347,24 @@ func (p *credPass) inlineCode(cmd shell.Command, args []string, depth int) {
 				}
 				p.addPath(lit, "inline code", cmd.BaseName, cmd.CWD)
 			}
+		}
+	}
+}
+
+// codeEnvironment records inline code that reads a secret variable, or all of them, from the
+// environment. Code is not parsed, so reading a secret and printing it cannot be told apart.
+func (p *credPass) codeEnvironment(cmd shell.Command, src string) {
+	if !p.cfg.BlockEnvDump || !envAccess.MatchString(src) {
+		return
+	}
+	if envDumpCode.MatchString(src) {
+		p.out.SecretSources = append(p.out.SecretSources, SecretSource{Kind: "env_dump", Command: cmd.BaseName, Detail: cmd.BaseName + " inline code"})
+		return
+	}
+	for _, name := range upperName.FindAllString(src, 64) {
+		if p.secretName(name) {
+			p.out.SecretSources = append(p.out.SecretSources, SecretSource{Kind: "env_print", Command: cmd.BaseName, Detail: name})
+			return
 		}
 	}
 }

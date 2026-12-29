@@ -58,6 +58,8 @@ An entry may be an absolute path.
 - **The whole environment.** With `block_env_dump` (default `true`): `env` and `printenv` without a variable name, `export -p`, `declare -p`, `declare -x` and `set` without arguments.
 - **One variable.** `printenv NAME`, `declare -p NAME`, and `echo` or `printf` with `$NAME`, when the name matches a glob in `secret_env_patterns`. Names are compared with their case. A variable the command line itself assigns is not counted, and neither is `${NAME:+word}`.
 
+- **Inline code.** Code given to an interpreter with `-c` or `-e`, or in a here-document, that reads the environment and names a variable matching `secret_env_patterns`, or prints all of it: `python3 -c "print(os.environ['GH_TOKEN'])"`. The code is not parsed, so code that reads such a variable only to use it is denied as well; put it in a script file or pass the value another way.
+
 Passing a secret to the program that needs it is not printing it: `curl -H "Authorization: Bearer $GH_TOKEN" …` is allowed.
 
 ## Secret content (`CUSTOS-CRED-004`)

@@ -138,6 +138,9 @@ func TestCredentialGuardExpansion(t *testing.T) {
 		b("secrets manager", "CUSTOS-CRED-003", "aws --profile p secretsmanager get-secret-value --secret-id x"),
 		b("kubectl with a namespace flag", "CUSTOS-CRED-003", "kubectl -n prod get secret db -o yaml"),
 		b("process environment", "CUSTOS-CRED-001", "cat /proc/self/environ"),
+		b("inline code reading a secret variable", "CUSTOS-CRED-003", `python3 -c "import os; print(os.environ['GH_TOKEN'])"`),
+		b("inline code dumping the environment", "CUSTOS-CRED-003", `node -e 'console.log(process.env)'`),
+		b("heredoc code reading a secret variable", "CUSTOS-CRED-003", "python3 - <<'EOF'\nimport os\nprint(os.getenv('API_SECRET'))\nEOF"),
 		// Tools without an adapter.
 		mk("mcp path", "CUSTOS-CRED-001", "mcp__filesystem__read_file", map[string]any{"path": ".env"}),
 		mk("mcp nested paths", "CUSTOS-CRED-001", "mcp__filesystem__read_multiple_files", map[string]any{"paths": []any{"notes.md", filepath.Join(dir, ".env")}}),
@@ -168,6 +171,7 @@ func TestCredentialGuardExpansion(t *testing.T) {
 		b("echo of an ordinary variable", "", "echo $HOME"),
 		b("env as a wrapper", "", "env FOO=bar go test ./..."),
 		b("inline code without paths", "", `python3 -c "print('hello')"`),
+		b("inline code reading an ordinary variable", "", `python3 -c "import os; print(os.environ['HOME'])"`),
 		b("nested shell without paths", "", "bash -c 'ls src'"),
 		b("git object of an ordinary file", "", "git show HEAD:src/main.go"),
 		b("commit message naming a credential file", "", `git commit --allow-empty -m "Document .env handling"`),
