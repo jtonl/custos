@@ -42,6 +42,12 @@ func ParseFormat(s string) (Format, error) {
 
 // ParseEvent decodes a raw stdin JSON payload into a normalized preprocess.Event.
 func ParseEvent(format Format, raw []byte) (preprocess.Event, error) {
+	ev, err := parseEvent(format, raw)
+	ev.Harness = string(format)
+	return ev, err
+}
+
+func parseEvent(format Format, raw []byte) (preprocess.Event, error) {
 	switch format {
 	case FormatClaude, FormatGeneric:
 		var ev preprocess.Event
@@ -75,6 +81,7 @@ func ParseEvent(format Format, raw []byte) (preprocess.Event, error) {
 			HookEventName  string   `json:"hookEventName"`
 			CWD            string   `json:"cwd"`
 			SessionID      string   `json:"sessionId"`
+			ConversationID string   `json:"conversationId"`
 			TranscriptPath string   `json:"transcriptPath"`
 			WorkspacePaths []string `json:"workspacePaths"`
 			ToolCall       struct {
@@ -94,12 +101,16 @@ func ParseEvent(format Format, raw []byte) (preprocess.Event, error) {
 		if cwd == "" && len(payload.WorkspacePaths) > 0 {
 			cwd = payload.WorkspacePaths[0]
 		}
+		sessionID := payload.SessionID
+		if sessionID == "" {
+			sessionID = payload.ConversationID
+		}
 		toolName, toolInput := mapAntigravityTool(payload.ToolCall.Name, payload.ToolCall.Args)
 		return preprocess.Event{
 			HookEventName:  evName,
 			ToolName:       toolName,
 			CWD:            cwd,
-			SessionID:      payload.SessionID,
+			SessionID:      sessionID,
 			ToolUseID:      payload.ToolCall.ID,
 			TranscriptPath: payload.TranscriptPath,
 			ToolInput:      toolInput,

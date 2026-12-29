@@ -1,5 +1,7 @@
 # Context & Polling Guard (`context_guard`)
 
+> **Deprecated:** use [holds](holds.md) placed by a tool that measures usage instead. `context_guard` still works as described here.
+
 `context_guard` is an opt-in built-in policy (`enabled: false` by default) that prevents long tool loops in heavy contexts and tight background-polling loops from exhausting usage allowances before auto-compaction triggers.
 
 ## Rules

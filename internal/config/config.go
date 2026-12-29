@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"path/filepath"
+	"strings"
 )
 
 // Config governs all built-in custos policies.
@@ -17,6 +19,16 @@ type Config struct {
 	ContextGuard    ContextGuardConfig    `json:"context_guard"`
 	WorkerGuard     WorkerGuardConfig     `json:"worker_guard"`
 	AuditLog        AuditLogConfig        `json:"audit_log"`
+	Holds           HoldsConfig           `json:"holds"`
+}
+
+// HoldsConfig controls opt-in holds placed by outside tools.
+type HoldsConfig struct {
+	Enabled  bool              `json:"enabled"`
+	Dir      string            `json:"dir"`       // empty: "holds" beside the config file; relative: to the config file
+	MaxTTL   string            `json:"max_ttl"`   // Go duration
+	MaxHolds int               `json:"max_holds"` // hold files read per evaluation
+	Sources  map[string]string `json:"sources"`   // source name -> strongest action it may request, "ask" or "deny"
 }
 
 // WorkerGuardConfig controls the opt-in boundaries for delegated workers. The rules apply only when
@@ -262,6 +274,13 @@ func Default() Config {
 			Path:    "~/.local/state/custos/audit.jsonl",
 			Mode:    "blocks",
 		},
+		Holds: HoldsConfig{
+			Enabled:  false,
+			Dir:      "",
+			MaxTTL:   "6h",
+			MaxHolds: 64,
+			Sources:  map[string]string{},
+		},
 	}
 }
 
@@ -279,7 +298,32 @@ func Load(path string) (Config, error) {
 	if err := json.Unmarshal(data, &cfg); err != nil {
 		return Config{}, fmt.Errorf("parse config %q: %w", path, err)
 	}
+	cfg.Holds.Dir = resolveHoldsDir(cfg.Holds.Dir, path)
 	return cfg, nil
+}
+
+// resolveHoldsDir makes the hold directory absolute. The default sits beside the config file. A
+// directory that cannot be resolved is returned unchanged and refused by the hold package, so a
+// problem with holds never makes the configuration unloadable.
+func resolveHoldsDir(dir, configPath string) string {
+	if dir == "" {
+		dir = "holds"
+	}
+	if dir == "~" || strings.HasPrefix(dir, "~/") {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return dir
+		}
+		return filepath.Join(home, dir[1:])
+	}
+	if filepath.IsAbs(dir) {
+		return filepath.Clean(dir)
+	}
+	abs, err := filepath.Abs(filepath.Join(filepath.Dir(configPath), dir))
+	if err != nil {
+		return dir
+	}
+	return abs
 }
 
 // MarshalDefault returns pretty-printed JSON of the default configuration.

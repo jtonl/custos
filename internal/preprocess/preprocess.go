@@ -23,6 +23,7 @@ type Event struct {
 	ToolUseID      string         `json:"tool_use_id,omitempty"`
 	TranscriptPath string         `json:"transcript_path,omitempty"`
 	ToolInput      map[string]any `json:"tool_input"`
+	Harness        string         `json:"-"` // set by the adapter, never read from the payload
 }
 
 // Signals holds runtime context gathered during preprocessing (e.g., current git branch, transcript metrics).
@@ -46,12 +47,15 @@ type Input struct {
 	HookEventName    string          `json:"hook_event_name"`
 	ToolName         string          `json:"tool_name"`
 	CWD              string          `json:"cwd"`
+	SessionID        string          `json:"session_id"`
+	Harness          string          `json:"harness"`
 	ToolInput        map[string]any  `json:"tool_input"`
 	ResolvedFilePath string          `json:"resolved_file_path,omitempty"`
 	EditPaths        []string        `json:"edit_paths,omitempty"`
 	Shell            *shell.Analysis `json:"shell,omitempty"`
 	Egress           Egress          `json:"egress"`
 	Signals          Signals         `json:"signals"`
+	Holds            Holds           `json:"holds"`
 	Worker           *Worker         `json:"worker,omitempty"`
 	Config           config.Config   `json:"config"`
 }
@@ -68,6 +72,8 @@ func Build(ctx context.Context, ev Event, cfg config.Config) Input {
 		HookEventName: ev.HookEventName,
 		ToolName:      ev.ToolName,
 		CWD:           cwd,
+		SessionID:     ev.SessionID,
+		Harness:       ev.Harness,
 		ToolInput:     ev.ToolInput,
 		Signals: Signals{
 			HomeDir: home,
@@ -106,6 +112,9 @@ func Build(ctx context.Context, ev Event, cfg config.Config) Input {
 		}
 	}
 
+	if ev.HookEventName == "PreToolUse" {
+		in.Holds = buildHolds(ev, cwd, cfg.Holds, time.Now())
+	}
 	in.Worker = buildWorker(ctx, ev, cwd, cfg.WorkerGuard)
 
 	in.Egress = buildEgress(ctx, ev, in.ResolvedFilePath, in.Shell, cfg.EgressGuard)

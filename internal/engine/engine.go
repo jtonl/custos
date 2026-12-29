@@ -26,6 +26,7 @@ type Decision struct {
 	RuleID   string `json:"rule_id"`
 	Severity string `json:"severity"`
 	Reason   string `json:"reason"`
+	HoldID   string `json:"hold_id,omitempty"` // set by the holds policy
 }
 
 // Verdict is the synthesized outcome after applying precedence: halt > deny > block > ask > allow.
