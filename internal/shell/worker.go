@@ -142,7 +142,7 @@ func (w *workerWalk) call(x *syntax.CallExpr, redirs []*syntax.Redirect, cwd str
 	for _, as := range x.Assigns {
 		w.substitutions(as, cwd)
 		if as.Name != nil {
-			prefix.Assigns = append(prefix.Assigns, Assign{Name: as.Name.Value, Value: wordString(as.Value)})
+			prefix.Assigns = append(prefix.Assigns, newAssign(as.Name.Value, as.Value, cwd))
 		}
 	}
 	var argv []word
@@ -206,7 +206,7 @@ func (w *workerWalk) decl(x *syntax.DeclClause, redirs []*syntax.Redirect, cwd s
 				cmd.Unsets = append(cmd.Unsets, as.Name.Value)
 				continue
 			}
-			cmd.Assigns = append(cmd.Assigns, Assign{Name: as.Name.Value, Value: wordString(as.Value)})
+			cmd.Assigns = append(cmd.Assigns, newAssign(as.Name.Value, as.Value, cwd))
 			continue
 		}
 		if as.Value == nil {
@@ -217,7 +217,14 @@ func (w *workerWalk) decl(x *syntax.DeclClause, redirs []*syntax.Redirect, cwd s
 			if f.s == "-n" || f.s == "+x" {
 				removes = true
 			} else if name, val, ok := strings.Cut(f.s, "="); ok {
-				cmd.Assigns = append(cmd.Assigns, Assign{Name: strings.TrimSuffix(name, "+"), Value: val})
+				a := Assign{Name: strings.TrimSuffix(name, "+"), Value: val, Expanded: val}
+				if !f.lit {
+					// expandWord left the word whole, so the assignment is all of as.Value.
+					var full string
+					full, a.Computed = expandAssign(as.Value, cwd)
+					_, a.Expanded, _ = strings.Cut(full, "=")
+				}
+				cmd.Assigns = append(cmd.Assigns, a)
 			}
 		}
 	}
@@ -297,15 +304,7 @@ func gitGlobals(args []string) (configKeys []string, dirOverride bool, rest []st
 // expandWord applies the expansions whose result is known without running anything: quote removal,
 // braces, tilde, and plain $HOME, $TMPDIR and $PWD. Any other expansion yields one non-literal word.
 func expandWord(wd *syntax.Word, cwd string) []word {
-	env := func(name string) string {
-		switch name {
-		case "PWD":
-			return cwd
-		case "HOME", "TMPDIR":
-			return os.Getenv(name)
-		}
-		return ""
-	}
+	env := staticEnv(cwd)
 	if !staticParts(wd.Parts, env) {
 		return []word{{s: wordString(wd)}}
 	}
@@ -318,6 +317,55 @@ func expandWord(wd *syntax.Word, cwd string) []word {
 		out = append(out, word{s: f, lit: true})
 	}
 	return out
+}
+
+// staticEnv returns the variables whose value is known before the command runs.
+func staticEnv(cwd string) func(string) string {
+	return func(name string) string {
+		switch name {
+		case "PWD":
+			return cwd
+		case "HOME", "TMPDIR":
+			return os.Getenv(name)
+		}
+		return ""
+	}
+}
+
+func newAssign(name string, value *syntax.Word, cwd string) Assign {
+	a := Assign{Name: name, Value: wordString(value)}
+	a.Expanded, a.Computed = expandAssign(value, cwd)
+	return a
+}
+
+// expandAssign applies to an assigned value the expansions expandWord applies to an argument, except
+// that a plain reference to any other variable is kept as ${NAME}. computed is true when the value
+// holds anything else.
+func expandAssign(wd *syntax.Word, cwd string) (value string, computed bool) {
+	if wd == nil {
+		return "", false
+	}
+	static := staticEnv(cwd)
+	env := func(name string) string {
+		switch name {
+		case "HOME", "TMPDIR", "PWD":
+			return static(name)
+		case "IFS": // read by the expander itself
+			return ""
+		}
+		if !syntax.ValidName(name) {
+			return ""
+		}
+		return "${" + name + "}"
+	}
+	if !staticParts(wd.Parts, env) {
+		return wordString(wd), true
+	}
+	value, err := expand.AssignValue(&expand.Config{Env: expand.FuncEnviron(env)}, wd)
+	if err != nil {
+		return wordString(wd), true
+	}
+	return value, false
 }
 
 func staticParts(parts []syntax.WordPart, env func(string) string) bool {
@@ -476,7 +524,7 @@ func unwrapWorker(argv []word, cmd *Command) (rest []word, repl string) {
 				if !isAssign {
 					break
 				}
-				cmd.Assigns = append(cmd.Assigns, Assign{Name: key, Value: val})
+				cmd.Assigns = append(cmd.Assigns, Assign{Name: key, Value: val, Expanded: val, Computed: !operands[0].lit})
 				operands = operands[1:]
 			}
 		case "timeout":

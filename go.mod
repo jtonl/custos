@@ -3,6 +3,7 @@ module github.com/jtonl/custos
 go 1.26.0
 
 require (
+	github.com/gobwas/glob v1.1.0
 	github.com/open-policy-agent/opa v1.23.3
 	mvdan.cc/sh/v3 v3.15.0
 )
@@ -11,7 +12,6 @@ require (
 	github.com/agnivade/levenshtein v1.2.2 // indirect
 	github.com/cespare/xxhash/v2 v2.3.0 // indirect
 	github.com/decred/dcrd/dcrec/secp256k1/v4 v4.4.1 // indirect
-	github.com/gobwas/glob v1.1.0 // indirect
 	github.com/goccy/go-json v0.11.2 // indirect
 	github.com/google/uuid v1.6.0 // indirect
 	github.com/lestrrat-go/blackmagic v1.0.4 // indirect

@@ -16,8 +16,9 @@ Pass it via `--config config.json` or the `CUSTOS_CONFIG` environment variable. 
   - `file_patterns`: glob patterns matched against file basenames (`.env`, `.env.*`, `credentials.json`, `*.pem`, `*.key`, `*.tfvars`, etc.).
   - `directory_patterns`: path fragments/globs matched against canonical full paths (`/.aws/credentials`, `/.config/*/env`, `/.ssh/`, etc.).
   - `allow_suffixes`: safe template/public suffixes exempt from lockdown (`.example`, `.sample`, `.template`, `.dist`, `.pub`).
-  - `allow_helper_commands`: safe commands permitted to reference credential paths (defaults to `["custos"]` so `custos fingerprint` works).
+  - `allow_helper_commands`: commands permitted to reference credential paths (defaults to `["custos"]` so `custos fingerprint` works). A command is trusted only when it resolves to the same file as the helper.
   - `block_source_env` & `source_allow_patterns`: blocks `source` / `.` on non-script files.
+  - `resolve_shell`, `recursive_read`, `scan_tool_inputs`, `secret_commands`, `block_env_dump`, `secret_env_patterns`, `content_detection`: see [Credential Guard](credential-guard.md).
 - `protected_paths`: write/redirect/destructive protection for system paths (`/etc/`, `/System/`, `~/.ssh/`).
 - `policy_lockdown`: total lockdown on policy config directories (`.custos/`, `.policy/`, `.git/hooks/`). The hold directory and the `custos hold` commands are locked down as well, independently of `enabled` and `paths`.
 - `git_guard`: protected branches (`main`, `master`), `--no-verify` blocking, and transcript/credential commit prevention. Every commit, merge and push on a command line is judged by the branch of the repository it acts on, including one selected with `git -C`, a preceding `cd`, `--git-dir` or a `GIT_DIR=` prefix. When that repository is computed at run time (`git -C "$DIR"`, `cd "$(pwd)/x"`, `cd -`, or after `if cd x; then ...; fi`), or the lookup fails or times out, `CUSTOS-GIT-001` denies the commit, merge or push. Directories outside any repository and a detached `HEAD` are not affected.

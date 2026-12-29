@@ -106,3 +106,19 @@ func mustRead(t *testing.T, p string) []byte {
 	}
 	return b
 }
+
+func TestWriteLogsAllowWithWarningsInBlocksMode(t *testing.T) {
+	logPath := filepath.Join(t.TempDir(), "audit.jsonl")
+	cfg := config.AuditLogConfig{Enabled: true, Path: logPath, Mode: "blocks"}
+	entry := Entry{Schema: SchemaVersion, Action: "allow", WarnIDs: []string{"CUSTOS-CRED-005"}}
+	if err := Write(cfg, entry); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(logPath)
+	if err != nil {
+		t.Fatalf("expected a record for an allow with a warning: %v", err)
+	}
+	if !strings.Contains(string(data), "CUSTOS-CRED-005") {
+		t.Fatalf("warning rule id missing from %s", data)
+	}
+}

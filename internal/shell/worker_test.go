@@ -143,3 +143,34 @@ func TestAnalyzeIsUnchangedByWorkerParsing(t *testing.T) {
 		t.Fatalf("Analyze output changed: %+v", a.Commands)
 	}
 }
+
+func TestAnalyzeWorkerExpandsAssignedValues(t *testing.T) {
+	t.Setenv("HOME", "/h")
+	t.Setenv("TMPDIR", "")
+	for _, tc := range []struct {
+		src, value, expanded string
+		computed             bool
+	}{
+		{`V=$HOME/a`, "$HOME/a", "/h/a", false},
+		{`V="${PWD}/a b"`, "${PWD}/a b", "/w/a b", false},
+		{`V=~/a`, "~/a", "/h/a", false},
+		{`export "V=$HOME/a"`, "/h/a", "/h/a", false},
+		{`export "V=$HOME/$x"`, "$HOME/$x", "/h/${x}", false},
+		{`V=$HOME/$x`, "$HOME/$x", "/h/${x}", false},
+		{`V=$TMPDIR/a`, "$TMPDIR/a", "$TMPDIR/a", true},
+		{`V=$IFS`, "$IFS", "$IFS", true},
+		{`V=$1`, "$1", "$1", true},
+		{`V=${x:-a}`, "${x:-a}", "${x:-a}", true},
+		{`V=$(ls)`, "$(ls)", "$(ls)", true},
+		{`V=<(ls)`, "<(ls)", "<(ls)", true},
+	} {
+		var got []Assign
+		for _, c := range AnalyzeWorker(tc.src, "/w").Commands {
+			got = append(got, c.Assigns...)
+		}
+		want := Assign{Name: "V", Value: tc.value, Expanded: tc.expanded, Computed: tc.computed}
+		if len(got) != 1 || got[0] != want {
+			t.Errorf("%q: got %+v, want %+v", tc.src, got, want)
+		}
+	}
+}
