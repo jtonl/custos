@@ -5,7 +5,7 @@
 ```text
 stdin JSON
   -> adapter.ParseEvent      (normalize Claude / Antigravity / generic payloads)
-  -> preprocess.Build        (canonicalize paths, parse Bash AST, gather git branch signal)
+  -> preprocess.Build        (canonicalize paths, parse Bash AST, gather git branch signal, load live holds)
   -> engine.Evaluate         (embedded OPA Rego v1 evaluation across built-in + custom policies)
   -> adapter.RenderVerdict   (format verdict JSON and exit code)
 ```
@@ -35,3 +35,7 @@ Policies emit decisions into five Rego sets under `data.custos.policies.<name>`:
 5. `warn` (advisory; does not block)
 
 If any step fails during `PreToolUse` (malformed stdin JSON, unreadable config, Rego compilation error, or evaluation error), `custos` denies by exiting with code `2` (Claude Code's blocking error code). Setting `CUSTOS_FAIL_OPEN=1` explicitly opts out for debugging and exits with code `1` alongside a warning on `stderr`.
+
+A harness decides what a non-zero exit means. Antigravity logs and ignores a user or workspace hook that exits non-zero, and continues the tool call as if the hook had printed nothing; only hooks that an organization requires stay fail-closed there ([Antigravity hooks](https://antigravity.google/docs/hooks.md)). On Antigravity, a failure of `custos` itself therefore does not block the call. A verdict that `custos` does reach is printed with exit code `0` and is honoured.
+
+[Holds](holds.md) are the one exception: a hold that cannot be read is ignored and recorded in the audit log. Holds can only add an `ask` or a `deny`, so ignoring one leaves the verdict of every other rule unchanged.

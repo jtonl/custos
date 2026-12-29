@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"path/filepath"
+	"strings"
 )
 
 // Config governs all built-in custos policies.
@@ -16,6 +18,16 @@ type Config struct {
 	EgressGuard     EgressGuardConfig     `json:"egress_guard"`
 	ContextGuard    ContextGuardConfig    `json:"context_guard"`
 	AuditLog        AuditLogConfig        `json:"audit_log"`
+	Holds           HoldsConfig           `json:"holds"`
+}
+
+// HoldsConfig controls opt-in holds placed by outside tools.
+type HoldsConfig struct {
+	Enabled  bool              `json:"enabled"`
+	Dir      string            `json:"dir"`       // empty: "holds" beside the config file; relative: to the config file
+	MaxTTL   string            `json:"max_ttl"`   // Go duration
+	MaxHolds int               `json:"max_holds"` // hold files read per evaluation
+	Sources  map[string]string `json:"sources"`   // source name -> strongest action it may request, "ask" or "deny"
 }
 
 // ContextGuardConfig controls opt-in context-bloat and polling-loop circuit breakers.
@@ -54,16 +66,16 @@ type EgressGuardConfig struct {
 
 // CredentialGuardConfig controls credential-file lockdown and no-source rules.
 type CredentialGuardConfig struct {
-	Enabled                 bool     `json:"enabled"`
-	Action                  string   `json:"action"` // "deny" or "halt"
-	Message                 string   `json:"message"`
-	FilePatterns            []string `json:"file_patterns"`
-	DirectoryPatterns       []string `json:"directory_patterns"`
-	AllowSuffixes           []string `json:"allow_suffixes"`
-	AllowHelperCommands     []string `json:"allow_helper_commands"`
-	BlockSourceEnv          bool     `json:"block_source_env"`
-	SourceAllowPatterns     []string `json:"source_allow_patterns"`
-	SourceBlockMessage      string   `json:"source_block_message"`
+	Enabled             bool     `json:"enabled"`
+	Action              string   `json:"action"` // "deny" or "halt"
+	Message             string   `json:"message"`
+	FilePatterns        []string `json:"file_patterns"`
+	DirectoryPatterns   []string `json:"directory_patterns"`
+	AllowSuffixes       []string `json:"allow_suffixes"`
+	AllowHelperCommands []string `json:"allow_helper_commands"`
+	BlockSourceEnv      bool     `json:"block_source_env"`
+	SourceAllowPatterns []string `json:"source_allow_patterns"`
+	SourceBlockMessage  string   `json:"source_block_message"`
 }
 
 // ProtectedPathsConfig blocks modifications to system paths while permitting reads.
@@ -82,14 +94,14 @@ type PolicyLockdownConfig struct {
 
 // GitGuardConfig controls branch protection, hook-bypass checks, and secret/transcript commit guards.
 type GitGuardConfig struct {
-	Enabled                   bool     `json:"enabled"`
-	ProtectedBranches         []string `json:"protected_branches"`
-	ProtectedBranchMessage    string   `json:"protected_branch_message"`
-	BlockNoVerify             bool     `json:"block_no_verify"`
-	NoVerifyMessage           string   `json:"no_verify_message"`
-	BlockTranscriptCommits    bool     `json:"block_transcript_commits"`
-	TranscriptPatterns        []string `json:"transcript_patterns"`
-	TranscriptCommitMessage   string   `json:"transcript_commit_message"`
+	Enabled                 bool     `json:"enabled"`
+	ProtectedBranches       []string `json:"protected_branches"`
+	ProtectedBranchMessage  string   `json:"protected_branch_message"`
+	BlockNoVerify           bool     `json:"block_no_verify"`
+	NoVerifyMessage         string   `json:"no_verify_message"`
+	BlockTranscriptCommits  bool     `json:"block_transcript_commits"`
+	TranscriptPatterns      []string `json:"transcript_patterns"`
+	TranscriptCommitMessage string   `json:"transcript_commit_message"`
 }
 
 // Default returns the built-in default configuration.
@@ -217,6 +229,13 @@ func Default() Config {
 			Path:    "~/.local/state/custos/audit.jsonl",
 			Mode:    "blocks",
 		},
+		Holds: HoldsConfig{
+			Enabled:  false,
+			Dir:      "",
+			MaxTTL:   "6h",
+			MaxHolds: 64,
+			Sources:  map[string]string{},
+		},
 	}
 }
 
@@ -234,7 +253,32 @@ func Load(path string) (Config, error) {
 	if err := json.Unmarshal(data, &cfg); err != nil {
 		return Config{}, fmt.Errorf("parse config %q: %w", path, err)
 	}
+	cfg.Holds.Dir = resolveHoldsDir(cfg.Holds.Dir, path)
 	return cfg, nil
+}
+
+// resolveHoldsDir makes the hold directory absolute. The default sits beside the config file. A
+// directory that cannot be resolved is returned unchanged and refused by the hold package, so a
+// problem with holds never makes the configuration unloadable.
+func resolveHoldsDir(dir, configPath string) string {
+	if dir == "" {
+		dir = "holds"
+	}
+	if dir == "~" || strings.HasPrefix(dir, "~/") {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return dir
+		}
+		return filepath.Join(home, dir[1:])
+	}
+	if filepath.IsAbs(dir) {
+		return filepath.Clean(dir)
+	}
+	abs, err := filepath.Abs(filepath.Join(filepath.Dir(configPath), dir))
+	if err != nil {
+		return dir
+	}
+	return abs
 }
 
 // MarshalDefault returns pretty-printed JSON of the default configuration.

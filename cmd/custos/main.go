@@ -15,6 +15,7 @@ import (
 	"github.com/jtonl/custos/internal/config"
 	"github.com/jtonl/custos/internal/engine"
 	"github.com/jtonl/custos/internal/fingerprint"
+	"github.com/jtonl/custos/internal/hold"
 	"github.com/jtonl/custos/internal/preprocess"
 )
 
@@ -37,6 +38,8 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return runCheck(args[1:], stdout, stderr)
 	case "fingerprint":
 		return runFingerprint(args[1:], stdout, stderr)
+	case "hold":
+		return runHold(args[1:], stdout, stderr)
 	case "config":
 		return runConfig(args[1:], stdout, stderr)
 	case "version", "-v", "--version":
@@ -59,6 +62,10 @@ Usage:
   custos eval [--format claude|codex|antigravity|copilot|generic] [--config path] [--policy-dir path] [--audit-log path] [--audit-mode blocks|all]
   custos check [--config path] [--policy-dir path]
   custos fingerprint [--json] <file> [file...]
+  custos hold place --source name --id id --action ask|deny --reason text --ttl duration [--config path]
+                    [--tool name] [--command "cmd [subcommand...]"] [--path path] [--harness format] [--session id]
+  custos hold release --id id [--source name] [--config path]
+  custos hold list [--json] [--config path]
   custos config init
   custos version
 `)
@@ -137,6 +144,15 @@ func runEval(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return failClosed(stderr, ev.HookEventName, err)
 	}
 
+	// Holds fail open: a problem is recorded and never changes the verdict.
+	holdProblems := append(input.Holds.Problems, markAsked(cfg.Holds, ev.SessionID, verdict)...)
+	if len(holdProblems) > 0 {
+		entry := audit.BuildErrorEntry(string(format), ev.HookEventName, true, summarizeProblems(holdProblems), time.Since(start))
+		if werr := audit.Write(cfg.AuditLog, entry); werr != nil {
+			fmt.Fprintf(stderr, "custos: audit log warning: %v\n", werr)
+		}
+	}
+
 	entry := audit.BuildVerdictEntry(string(format), ev, input, verdict, time.Since(start))
 	if werr := audit.Write(cfg.AuditLog, entry); werr != nil {
 		fmt.Fprintf(stderr, "custos: audit log warning: %v\n", werr)
@@ -175,7 +191,12 @@ func runCheck(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 
-	if _, err := config.Load(*configPath); err != nil {
+	cfg, err := config.Load(*configPath)
+	if err != nil {
+		fmt.Fprintf(stderr, "custos check: %v\n", err)
+		return 1
+	}
+	if _, err := hold.New(cfg.Holds); err != nil {
 		fmt.Fprintf(stderr, "custos check: %v\n", err)
 		return 1
 	}
