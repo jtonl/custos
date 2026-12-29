@@ -262,10 +262,47 @@ func TestAnalyzePathsAfterConditionalCD(t *testing.T) {
 		{"if ! cd /a; then rm f; fi", "/start/f"},
 		{"until cd /a; do rm f; done", "/start/f"},
 		{"until cd /a; do :; done; rm f", "/start/f"},
+		{"if test -d x && cd /a; then rm f; fi", "/a/f"},
+		{"if cd /a && test -d x; then rm f; fi", "/a/f"},
+		{"if builtin cd /a; then rm f; fi", "/a/f"},
+		{"if cd /a || true; then rm f; fi", "/start/f"},
+		{"if test -d x || cd /a; then rm f; fi", "/start/f"},
+		{"if cd /a; true; then rm f; fi", "/start/f"},
+		{"if cd /a | cat; then rm f; fi", "/start/f"},
+		{"if (cd /a) && true; then rm f; fi", "/start/f"},
+		{"while cd /a || true; do rm f; done", "/start/f"},
 	} {
 		a := Analyze(tc.command, "/start")
 		if !slices.Contains(a.AllPaths, tc.want) || (tc.want != "/a/f" && slices.Contains(a.AllPaths, "/a/f")) {
 			t.Errorf("%s: got %v, want %s", tc.command, a.AllPaths, tc.want)
+		}
+	}
+}
+
+// A condition that can hold without its cd leaves the directory of a commit in its body unknown.
+func TestAnalyzeConditionThatDoesNotImplyCD(t *testing.T) {
+	for _, tc := range []struct {
+		command  string
+		computed bool
+	}{
+		{"if cd /a; then git commit -m x; fi", false},
+		{"if test -d x && cd /a; then git commit -m x; fi", false},
+		{"while cd /a; do git commit -m x; done", false},
+		{"if cd /a || true; then git commit -m x; fi", true},
+		{"if test -d x || cd /a; then git commit -m x; fi", true},
+		{"if cd /a; true; then git commit -m x; fi", true},
+		{"if cd /a & true; then git commit -m x; fi", true},
+		{"while cd /a || true; do git commit -m x; done", true},
+	} {
+		var got *Command
+		a := Analyze(tc.command, "/start")
+		for i := range a.Commands {
+			if a.Commands[i].GitOp == "commit" {
+				got = &a.Commands[i]
+			}
+		}
+		if got == nil || got.GitDirComputed != tc.computed || (!tc.computed && got.GitDir != "/a") {
+			t.Errorf("%s: got %+v, want computed %t", tc.command, got, tc.computed)
 		}
 	}
 }

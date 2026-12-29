@@ -168,7 +168,7 @@ func Analyze(command, initialCWD string) Analysis {
 			return cwd, cwd
 		}
 		rest = workDir{path: cwd.path, computed: true, cds: end.cds, negatedCDs: end.negatedCDs}
-		if end.negatedCDs != cwd.negatedCDs {
+		if end.negatedCDs != cwd.negatedCDs || !condImpliesCD(cond) {
 			return rest, rest
 		}
 		return end, rest
@@ -660,6 +660,57 @@ func gitWorkDir(args []*syntax.Word, cwd workDir) workDir {
 		}
 	}
 	return dir
+}
+
+// condImpliesCD reports whether a condition can hold only if every cd in it ran and succeeded: each
+// cd is a member of an && chain that is the condition's last statement. `cd x || true`, `test || cd x`
+// and `cd x; true` can all hold without the cd.
+func condImpliesCD(cond []*syntax.Stmt) bool {
+	for i, st := range cond {
+		if !stmtImpliesCD(st, i == len(cond)-1) {
+			return false
+		}
+	}
+	return true
+}
+
+func stmtImpliesCD(st *syntax.Stmt, chain bool) bool {
+	if st == nil || !hasCD(st) {
+		return true
+	}
+	if !chain || st.Negated || st.Background || st.Coprocess {
+		return false
+	}
+	switch x := st.Cmd.(type) {
+	case *syntax.CallExpr:
+		return true
+	case *syntax.BinaryCmd:
+		return x.Op == syntax.AndStmt && stmtImpliesCD(x.X, true) && stmtImpliesCD(x.Y, true)
+	}
+	return false
+}
+
+// hasCD reports whether a cd command appears anywhere in node.
+func hasCD(node syntax.Node) bool {
+	found := false
+	syntax.Walk(node, func(n syntax.Node) bool {
+		call, ok := n.(*syntax.CallExpr)
+		if !ok || found {
+			return !found
+		}
+		for i, w := range call.Args {
+			name := wordString(w)
+			if name == "cd" {
+				found = true
+				break
+			}
+			if i > 0 || (name != "command" && name != "builtin") {
+				break
+			}
+		}
+		return !found
+	})
+	return found
 }
 
 // workDir is a working directory. When computed is set it depends on runtime expansion or on whether
