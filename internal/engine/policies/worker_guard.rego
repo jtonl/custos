@@ -291,3 +291,48 @@ deny contains gh_denied("gh api graphql (always POST)") if {
 	runs_subcommand(tool, "api")
 	tool.api.endpoint == "graphql"
 }
+
+# CUSTOS-WORK-002: live infrastructure, deploys and releases.
+deny contains violation("CUSTOS-WORK-002", reason) if {
+	active
+	some tool in input.worker.tools
+	some subcommand in cfg.blocked_deploy_subcommands[tool.name]
+	matches_subcommand(tool, subcommand)
+	not has_allowed_subcommand(tool)
+	reason := sprintf("Worker mode: %s is denied by blocked_deploy_subcommands (%s)", [tool.name, subcommand])
+}
+
+matches_subcommand(_, "*")
+
+matches_subcommand(tool, subcommand) if {
+	subcommand != "*"
+	runs_subcommand(tool, subcommand)
+}
+
+has_allowed_subcommand(tool) if {
+	not tool.ambiguous
+	not tool.via_xargs
+	some subcommand in cfg.allowed_deploy_subcommands[tool.name]
+	matches_subcommand(tool, subcommand)
+}
+
+# The subcommand is unknown, so it cannot be compared with the blocked list.
+deny contains violation("CUSTOS-WORK-002", reason) if {
+	active
+	some tool in input.worker.tools
+	count(cfg.blocked_deploy_subcommands[tool.name]) > 0
+	unknown_subcommand(tool)
+	reason := sprintf("Worker mode: %s is denied because its subcommand cannot be determined", [tool.name])
+}
+
+unknown_subcommand(tool) if tool.ambiguous
+
+unknown_subcommand(tool) if {
+	tool.via_xargs
+	count(tool.subcommands) == 0
+}
+
+unknown_subcommand(tool) if {
+	some words in tool.subcommands
+	regex.match("[$`]", words[0])
+}

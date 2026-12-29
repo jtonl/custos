@@ -479,3 +479,57 @@ func TestWorkerGuardGitHub(t *testing.T) {
 		expectDenied(t, eng, bashEvent(root, c), "CUSTOS-WORK-003", "allow")
 	}
 }
+
+func TestWorkerGuardDeploy(t *testing.T) {
+	root := setWorkerEnv(t)
+	eng := newEngine(t)
+	for _, c := range []string{
+		"terraform plan",
+		"terraform -chdir=infra plan -out apply",
+		"kubectl -n prod get pods",
+		"kubectl get pods",
+		"docker build -t x .",
+		"aws sts get-caller-identity",
+		"aws --profile dev sts get-caller-identity",
+		"gcloud config list",
+		"az account show",
+		"gh workflow view deploy.yml",
+		"gh release list",
+		"echo terraform apply",
+	} {
+		expectAllowed(t, eng, bashEvent(root, c))
+	}
+	for _, c := range []string{
+		"terraform apply",
+		"terraform -chdir=infra apply -auto-approve",
+		"terraform state rm x",
+		"timeout 10 terraform apply",
+		"bash -c 'kubectl delete pod x'",
+		"kubectl -n prod delete pod x",
+		"kubectl --context a -n prod --v 5 delete pod x",
+		"helm --namespace x upgrade r c",
+		"kubectl -n delete get pods", // the parser cannot tell that -n takes a value, so it denies
+		"docker push x",
+		"railway up",
+		"systemctl restart x",
+		"aws",
+		"aws s3 rm s3://b/k",
+		"aws --profile dev s3 rm s3://b/k",
+		"gcloud compute instances delete x",
+		"gh workflow run deploy.yml",
+		"gh -R o/r workflow run deploy.yml",
+		"gh release create v1",
+		`terraform "$x"`,
+		"echo apply | xargs terraform",
+		"echo x | xargs aws s3 ls",
+		"kubectl" + strings.Repeat(" -a b", 60) + " get pods",
+	} {
+		expectDenied(t, eng, bashEvent(root, c), "CUSTOS-WORK-002", "allow")
+	}
+
+	cfg := workerConfig()
+	cfg.WorkerGuard.BlockedDeploySubcommands["terraform"] = []string{}
+	if v := evaluate(t, eng, cfg, bashEvent(root, "terraform apply")); v.Action != "allow" {
+		t.Errorf("emptied terraform list: got %+v", v)
+	}
+}

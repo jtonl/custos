@@ -43,6 +43,7 @@ All built-in policies are data-driven via JSON configuration (`custos config ini
 | `CUSTOS-EGRESS-001` | `egress_guard` | `deny` *(opt-in)* | Blocks private patterns from entering file writes, commits, staged diffs, or `gh` PR/issue payloads targeting external repositories or repos listed in `public_repos`. |
 | `CUSTOS-CTX-001` | `context_guard` | `ask` *(opt-in)* | Pauses tool loops when cumulative turn input tokens exceed a dynamic headroom-scaled budget, or when single-call context, window percentage, 5h quota, or turn call count crosses configured limits. |
 | `CUSTOS-POLL-001` | `context_guard` | `deny` *(opt-in)* | Blocks repeated polling calls (`write_stdin`, `sleep`, `ps`, `watch`, `tail -f`) when context exceeds `polling_min_context_tokens`. |
+| `CUSTOS-WORK-000`–`004` | `worker_guard` | `deny` *(opt-in)* | Bounds a delegated worker (`CUSTOS_WORKER_MODE=1`) to one worktree, remote and branch, and blocks deploys, GitHub merges and nested agent harnesses. See [Worker Guard](docs/policies.md#worker-guard). |
 
 ## Usage
 
