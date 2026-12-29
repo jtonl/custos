@@ -44,6 +44,7 @@ All built-in policies are data-driven via JSON configuration (`custos config ini
 | `CUSTOS-CTX-001` | `context_guard` | `ask` *(opt-in)* | Pauses tool loops when cumulative turn input tokens exceed a dynamic headroom-scaled budget, or when single-call context, window percentage, 5h quota, or turn call count crosses configured limits. |
 | `CUSTOS-POLL-001` | `context_guard` | `deny` *(opt-in)* | Blocks repeated polling calls (`write_stdin`, `sleep`, `ps`, `watch`, `tail -f`) when context exceeds `polling_min_context_tokens`. |
 | `CUSTOS-HOLD-001` | `holds` | `ask` or `deny` *(opt-in)* | Pauses or blocks tool calls that match a live hold placed by a trusted outside tool with `custos hold place`. |
+| `CUSTOS-WORK-000`–`004` | `worker_guard` | `deny` *(opt-in)* | Bounds a delegated worker (`CUSTOS_WORKER_MODE=1`) to one worktree (plus optional `CUSTOS_WORKER_EXTRA_ROOTS`), remote and branch, and blocks deploys, GitHub merges and nested agent harnesses. Computed command names are not analysed. See [Worker Guard](docs/policies.md#worker-guard). |
 
 ## Usage
 

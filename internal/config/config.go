@@ -17,6 +17,7 @@ type Config struct {
 	GitGuard        GitGuardConfig        `json:"git_guard"`
 	EgressGuard     EgressGuardConfig     `json:"egress_guard"`
 	ContextGuard    ContextGuardConfig    `json:"context_guard"`
+	WorkerGuard     WorkerGuardConfig     `json:"worker_guard"`
 	AuditLog        AuditLogConfig        `json:"audit_log"`
 	Holds           HoldsConfig           `json:"holds"`
 }
@@ -28,6 +29,18 @@ type HoldsConfig struct {
 	MaxTTL   string            `json:"max_ttl"`   // Go duration
 	MaxHolds int               `json:"max_holds"` // hold files read per evaluation
 	Sources  map[string]string `json:"sources"`   // source name -> strongest action it may request, "ask" or "deny"
+}
+
+// WorkerGuardConfig controls the opt-in boundaries for delegated workers. The rules apply only when
+// Enabled is true and the hook process has CUSTOS_WORKER_MODE=1.
+type WorkerGuardConfig struct {
+	Enabled                  bool                `json:"enabled"`
+	ExtraWriteRoots          []string            `json:"extra_write_roots"`
+	ProtectedWorktreePaths   []string            `json:"protected_worktree_paths"`
+	BlockedDeploySubcommands map[string][]string `json:"blocked_deploy_subcommands"`
+	AllowedDeploySubcommands map[string][]string `json:"allowed_deploy_subcommands"`
+	ProtectedBranches        []string            `json:"protected_branches"`
+	BlockedHarnesses         []string            `json:"blocked_harnesses"`
 }
 
 // ContextGuardConfig controls opt-in context-bloat and polling-loop circuit breakers.
@@ -223,6 +236,38 @@ func Default() Config {
 			PollingMinContextTokens: 100000,
 			PollingMaxStreak:        3,
 			PollingMessage:          "Stop polling in a heavy context; yield the turn or submit detached work via a runner",
+		},
+		WorkerGuard: WorkerGuardConfig{
+			Enabled:         false,
+			ExtraWriteRoots: []string{},
+			ProtectedWorktreePaths: []string{
+				".claude/settings*.json",
+				".codex/hooks.json",
+				".codex/config.toml",
+				".gemini/settings.json",
+				".gemini/hooks.json",
+				".agents/hooks.json",
+				".agents/hooks/**",
+			},
+			BlockedDeploySubcommands: map[string][]string{
+				"railway":   {"up", "deploy", "redeploy", "variables", "service", "domain", "delete"},
+				"terraform": {"apply", "destroy", "import", "state"},
+				"kubectl":   {"apply", "delete", "patch", "replace", "edit", "scale", "rollout"},
+				"helm":      {"install", "upgrade", "uninstall", "rollback"},
+				"docker":    {"push", "login"},
+				"gh":        {"workflow run", "release create"},
+				"aws":       {"*"},
+				"gcloud":    {"*"},
+				"az":        {"*"},
+				"systemctl": {"*"},
+			},
+			AllowedDeploySubcommands: map[string][]string{
+				"aws":    {"sts get-caller-identity", "s3 ls"},
+				"gcloud": {"config list", "auth list"},
+				"az":     {"account show"},
+			},
+			ProtectedBranches: []string{"main", "master"},
+			BlockedHarnesses:  []string{"claude", "codex", "agy", "copilot"},
 		},
 		AuditLog: AuditLogConfig{
 			Enabled: false,

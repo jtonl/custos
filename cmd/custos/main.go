@@ -34,6 +34,8 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	switch args[0] {
 	case "eval":
 		return runEval(args[1:], stdin, stdout, stderr)
+	case "explain":
+		return runExplain(args[1:], stdout, stderr)
 	case "check":
 		return runCheck(args[1:], stdout, stderr)
 	case "fingerprint":
@@ -60,6 +62,7 @@ func printUsage(w io.Writer) {
 
 Usage:
   custos eval [--format claude|codex|antigravity|copilot|generic] [--config path] [--policy-dir path] [--audit-log path] [--audit-mode blocks|all]
+  custos explain [--format text|json] [--config path] [--policy-dir path] "<shell command>"
   custos check [--config path] [--policy-dir path]
   custos fingerprint [--json] <file> [file...]
   custos hold place --source name --id id --action ask|deny --reason text --ttl duration [--config path]

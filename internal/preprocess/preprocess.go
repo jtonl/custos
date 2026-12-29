@@ -56,6 +56,7 @@ type Input struct {
 	Egress           Egress          `json:"egress"`
 	Signals          Signals         `json:"signals"`
 	Holds            Holds           `json:"holds"`
+	Worker           *Worker         `json:"worker,omitempty"`
 	Config           config.Config   `json:"config"`
 }
 
@@ -114,6 +115,7 @@ func Build(ctx context.Context, ev Event, cfg config.Config) Input {
 	if ev.HookEventName == "PreToolUse" {
 		in.Holds = buildHolds(ev, cwd, cfg.Holds, time.Now())
 	}
+	in.Worker = buildWorker(ctx, ev, cwd, cfg.WorkerGuard)
 
 	in.Egress = buildEgress(ctx, ev, in.ResolvedFilePath, in.Shell, cfg.EgressGuard)
 
