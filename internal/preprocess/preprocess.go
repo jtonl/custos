@@ -187,22 +187,19 @@ func ResolvePath(cwd, raw string) string {
 	}
 }
 
-// findGitMutationDir returns the directory of the first git command that adds, commits, merges or
-// pushes in the repository around it.
-func findGitMutationDir(a shell.Analysis) string {
-	for _, cmd := range a.Commands {
+// findGitMutation returns the first git command that adds, commits, merges or pushes in the
+// repository around the directory it runs in, or nil.
+func findGitMutation(a shell.Analysis) *shell.Command {
+	for i, cmd := range a.Commands {
 		if !cmd.IsGit || cmd.GitRepo != nil {
 			continue
 		}
 		switch cmd.GitOp {
 		case "commit", "merge", "push", "add":
-			if cmd.GitDir != "" {
-				return cmd.GitDir
-			}
-			return cmd.CWD
+			return &a.Commands[i]
 		}
 	}
-	return ""
+	return nil
 }
 
 // gitCurrentBranch returns the current branch for worker_guard, which refuses a push without one, so

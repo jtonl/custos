@@ -346,3 +346,75 @@ func TestEgressGuardRepositoryLookup(t *testing.T) {
 		}
 	})
 }
+
+// countLookups logs the arguments of every git call and returns how many branch lookups and other
+// calls ran since the last count.
+func countLookups(t *testing.T) func() (branch, other int) {
+	t.Helper()
+	log := filepath.Join(t.TempDir(), "log")
+	t.Setenv("GIT_LOG", log)
+	fakeGit(t, `echo "$*" >>"$GIT_LOG"; exec "$REAL_GIT" "$@"`)
+	return func() (branch, other int) {
+		calls, err := os.ReadFile(log)
+		if err != nil && !os.IsNotExist(err) {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(log, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		branch = strings.Count(string(calls), "symbolic-ref")
+		return branch, strings.Count(string(calls), "\n") - branch
+	}
+}
+
+func TestGitGuardJudgesEveryCommand(t *testing.T) {
+	eng := newEngine(t)
+	plain, onMain := realTempDir(t), newRepo(t, "main")
+	feature, feature2 := newRepo(t, "feat/x"), newRepo(t, "feat/y")
+	worktree := filepath.Join(plain, "worktree")
+	git(t, onMain, "worktree", "add", "-q", "-b", "feat/z", worktree)
+	lookups := countLookups(t)
+
+	const halted = "halt:CUSTOS-GIT-001"
+	for _, tc := range []struct {
+		dir, command, want string
+		lookups            int
+	}{
+		{feature, "git add . && git -C " + onMain + " commit -m x", halted, 2},
+		{feature, "git commit -m a && git -C " + onMain + " push", halted, 2},
+		{feature, "git commit -m a && cd " + onMain + " && git merge y", halted, 2},
+		{onMain, "git -C " + feature + " commit -m x && git -C " + feature2 + " commit -m x", "allow", 2},
+		{onMain, "git -C " + feature + " commit -m x && git commit -m x", halted, 2},
+		{onMain, "git add . && git -C " + plain + " commit -m x", "allow", 1},
+		{onMain, "git add . && git -C " + worktree + " commit -m x", "allow", 2},
+		{worktree, "git add . && git -C " + onMain + " commit -m x", halted, 2},
+		// One lookup per repository, however it is named.
+		{feature, "git add . && git commit -m x && git push", "allow", 1},
+		{feature, "mkdir -p a && git commit -m x && git -C a push", "allow", 1},
+		{feature, "git commit -m x && git --git-dir=.git push", "allow", 1},
+		{plain, "git -C " + feature + " commit -m x && cd " + feature + " && git push", "allow", 1},
+	} {
+		if got := describe(evaluate(t, eng, config.Default(), bashEvent(tc.dir, tc.command))); got != tc.want {
+			t.Errorf("%s: got %s, want %s", tc.command, got, tc.want)
+		}
+		if branch, _ := lookups(); branch != tc.lookups {
+			t.Errorf("%s: %d branch lookups, want %d", tc.command, branch, tc.lookups)
+		}
+	}
+}
+
+// TestGitSignals checks that the signals still describe the first command only.
+func TestGitSignals(t *testing.T) {
+	onMain, feature := newRepo(t, "main"), newRepo(t, "feat/x")
+	for _, tc := range []struct{ command, branch, root string }{
+		{"git add . && git -C " + onMain + " commit -m x", "feat/x", feature},
+		{"git -C " + onMain + " push && git push", "main", onMain},
+		{"git --git-dir=" + onMain + "/.git push && git push", "feat/x", feature},
+		{"git status", "", ""},
+	} {
+		s := preprocess.Build(context.Background(), bashEvent(feature, tc.command), config.Default()).Signals
+		if s.CurrentBranch != tc.branch || s.GitRepoRoot != tc.root || s.BranchError != "" {
+			t.Errorf("%s: got %q in %q, error %q", tc.command, s.CurrentBranch, s.GitRepoRoot, s.BranchError)
+		}
+	}
+}

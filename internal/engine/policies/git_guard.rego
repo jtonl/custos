@@ -31,8 +31,8 @@ has_no_verify_flag(cmd) if {
 	contains(substring(f, 1, count(f) - 1), "n")
 }
 
-# The branch a command acts on, or why it is unknown. --git-dir and GIT_DIR select another repository
-# than the one around the working directory.
+# The branch a command acts on, or why it is unknown. git_repo is set when a command acts on another
+# repository than the one the signals describe.
 branch_of(cmd) := input.signals.current_branch if not cmd.git_repo
 
 branch_of(cmd) := cmd.git_repo.branch if cmd.git_repo

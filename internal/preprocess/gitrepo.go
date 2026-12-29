@@ -50,49 +50,85 @@ func isBareRepo(dir string) bool {
 	return true
 }
 
-// resolveGitBranches looks up the branch behind the git commands in a. Commands that select a
-// repository with --git-dir or GIT_DIR get their own answer; the first other command decides the
-// signals.
+// resolveGitBranches looks up the branch behind the git commands in a, once per repository. The
+// command that findGitMutation selects decides the signals. A commit, merge or push that they do not
+// describe gets its own answer in GitRepo.
 func resolveGitBranches(ctx context.Context, a *shell.Analysis, s *Signals) {
-	for _, cmd := range a.Commands {
+	lookups := branchLookups{}
+	if cmd := findGitMutation(*a); cmd != nil {
+		branch, dir, err := lookups.workDir(ctx, cmd)
+		switch {
+		case err != nil:
+			s.BranchError = err.Error()
+		case dir != "":
+			s.CurrentBranch = branch
+			s.GitRepoRoot, _ = gitRepoRoot(ctx, dir)
+		}
+	}
+
+	for i := range a.Commands {
+		cmd := &a.Commands[i]
+		if cmd.GitOp != "commit" && cmd.GitOp != "merge" && cmd.GitOp != "push" {
+			continue
+		}
 		repo := cmd.GitRepo
-		if repo == nil || (cmd.GitOp != "commit" && cmd.GitOp != "merge" && cmd.GitOp != "push") {
-			continue
+		if repo == nil {
+			repo = &shell.GitRepo{}
 		}
-		if repo.Computed {
-			repo.BranchError = "--git-dir or GIT_DIR is computed at runtime"
-			continue
+		var err error
+		switch {
+		case cmd.GitRepo == nil:
+			repo.Branch, _, err = lookups.workDir(ctx, cmd)
+		case repo.Computed:
+			err = errors.New("--git-dir or GIT_DIR is computed at runtime")
+		default:
+			repo.Branch, err = lookups.head(ctx, repo.Dir, "--git-dir="+repo.Dir)
 		}
-		branch, err := gitHeadBranch(ctx, "--git-dir="+repo.Dir)
 		if err != nil {
 			repo.BranchError = err.Error()
 		}
-		repo.Branch = branch
+		if cmd.GitRepo == nil && repo.Branch == s.CurrentBranch && repo.BranchError == s.BranchError {
+			continue
+		}
+		cmd.GitRepo = repo
 	}
+}
 
-	dir := findGitMutationDir(*a)
-	if dir == "" {
-		return
+// branchLookups holds the finished branch lookups of one tool call by git directory.
+type branchLookups map[string]branchLookup
+
+type branchLookup struct {
+	branch string
+	err    error
+}
+
+func (l branchLookups) head(ctx context.Context, gitDir string, repo ...string) (string, error) {
+	r, ok := l[gitDir]
+	if !ok {
+		r.branch, r.err = gitHeadBranch(ctx, repo...)
+		l[gitDir] = r
 	}
+	return r.branch, r.err
+}
+
+// workDir returns the branch of the repository around the directory cmd runs in, and a directory
+// inside that repository, which is "" when there is none.
+func (l branchLookups) workDir(ctx context.Context, cmd *shell.Command) (branch, dir string, err error) {
 	// A GIT_DIR inherited by the hook applies to the command too, wherever it runs.
-	if _, inherited := os.LookupEnv("GIT_DIR"); !inherited {
-		root, err := findGitRepo(dir, true)
-		if err != nil {
-			s.BranchError = err.Error()
-			return
-		}
-		if root == "" {
-			return
-		}
-		dir = root
+	if gitDir, inherited := os.LookupEnv("GIT_DIR"); inherited {
+		branch, err = l.head(ctx, ResolvePath(cmd.GitDir, gitDir), "-C", cmd.GitDir)
+		return branch, cmd.GitDir, err
 	}
-	branch, err := gitHeadBranch(ctx, "-C", dir)
-	if err != nil {
-		s.BranchError = err.Error()
-		return
+	root, err := findGitRepo(cmd.GitDir, true)
+	if err != nil || root == "" {
+		return "", "", err
 	}
-	s.CurrentBranch = branch
-	s.GitRepoRoot, _ = gitRepoRoot(ctx, dir)
+	gitDir := root // a bare repository
+	if _, err := os.Stat(filepath.Join(root, ".git")); err == nil {
+		gitDir = ResolvePath(root, ".git")
+	}
+	branch, err = l.head(ctx, gitDir, "-C", root)
+	return branch, root, err
 }
 
 // gitHeadBranch returns the branch checked out in the repository that the global git options

@@ -36,7 +36,7 @@ type Command struct {
 	IsGit          bool       `json:"is_git"`
 	GitOp          string     `json:"git_op,omitempty"`
 	GitDir         string     `json:"git_dir,omitempty"`  // directory git runs in, honoring -C
-	GitRepo        *GitRepo   `json:"git_repo,omitempty"` // set when --git-dir or GIT_DIR selects the repository; Analyze only
+	GitRepo        *GitRepo   `json:"git_repo,omitempty"` // the repository it acts on, unless the signals describe it; Analyze only
 	GitFlags       []string   `json:"git_flags,omitempty"`
 	GitArgs        []string   `json:"git_args,omitempty"`
 	PathCandidates []string   `json:"path_candidates"`
@@ -55,10 +55,11 @@ type Command struct {
 	Writes         []Write  `json:"writes,omitempty"`           // the locations it modifies, where known
 }
 
-// GitRepo is the repository selected by --git-dir or GIT_DIR instead of the working directory.
+// GitRepo is the repository a git command acts on. The parser records one that --git-dir or GIT_DIR
+// selects; preprocessing adds the one around the working directory where the signals do not describe it.
 type GitRepo struct {
-	Dir      string `json:"dir,omitempty"`      // canonical; empty when Computed
-	Computed bool   `json:"computed,omitempty"` // the value depends on runtime expansion
+	Dir      string `json:"dir,omitempty"`      // the --git-dir or GIT_DIR value, canonical; empty when Computed
+	Computed bool   `json:"computed,omitempty"` // the location depends on runtime expansion
 
 	// Filled in during preprocessing. Both are empty for a detached HEAD.
 	Branch      string `json:"branch,omitempty"`

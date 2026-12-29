@@ -17,7 +17,7 @@ Shell commands are parsed with `mvdan.cc/sh/v3/syntax` (`LangBash`). Walking the
 - **Prose isolation:** Values of `-m` / `--message` / `--body` / `--title` are excluded from `non_prose_args` and `path_candidates`, while nested `$(...)` and backtick substitutions inside those values are still walked and evaluated.
 - **Directory tracking:** Sequential `cd` commands across `&&`, `||`, and `;` update the effective working directory for downstream path resolution and `git -C` resolution.
 - **Wrapper unwrapping:** Prefixes such as `sudo`, `env`, `command`, `builtin`, `exec`, and `nohup` are unwrapped to identify the actual executable.
-- **Structured git parsing:** `git` invocations are parsed into `git_op`, `git_dir`, `git_flags`, and `git_args` so flags belonging to another command in a pipeline (`git commit -m "fix" && jq -nc '{}'`), or words inside commit messages, never trigger git rules. A repository selected with `--git-dir` or a `GIT_DIR=` prefix is recorded in `git_repo`, with its own `branch` or `branch_error`; `signals.current_branch` describes the first other git command that adds, commits, merges or pushes.
+- **Structured git parsing:** `git` invocations are parsed into `git_op`, `git_dir`, `git_flags`, and `git_args` so flags belonging to another command in a pipeline (`git commit -m "fix" && jq -nc '{}'`), or words inside commit messages, never trigger git rules. `signals.current_branch` describes the first git command that adds, commits, merges or pushes in the repository around its directory. A commit, merge or push that acts on another repository, or that selects one with `--git-dir` or a `GIT_DIR=` prefix, has its own `branch` or `branch_error` in `git_repo`.
 - **Symlink & redirect awareness:** Redirection targets (`>`, `>>`) and `ln -s` operations are extracted as structured fields; destructive commands (`rm`, `mv`, `chmod`, `chown`, etc.) populate `affected_parents` so ancestor deletions of protected directories are caught.
 
 ## Path Canonicalization (`internal/preprocess`)
@@ -26,7 +26,7 @@ Before policy evaluation, file paths are expanded (`~`), joined against `cwd`, c
 
 ## Git Facts (`internal/preprocess`)
 
-Whether a path is inside a repository is decided by walking up its parents for a `.git` directory or file, without running git. Git lookups run only when one is found, or when `--git-dir` or `GIT_DIR` names a repository, and each is limited to 2 seconds. A lookup that fails sets `signals.branch_error`, `git_repo.branch_error` or `egress.file_repo_error` instead of leaving the fact empty, and the enabled policies that depend on the fact deny.
+Whether a path is inside a repository is decided by walking up its parents for a `.git` directory or file, without running git. Git lookups run only when one is found, or when `--git-dir` or `GIT_DIR` names a repository, and each is limited to 2 seconds. The branch of a repository is looked up once per call. A lookup that fails sets `signals.branch_error`, `git_repo.branch_error` or `egress.file_repo_error` instead of leaving the fact empty, and the enabled policies that depend on the fact deny.
 
 ## Verdict Precedence & Fail-Closed Contract
 
