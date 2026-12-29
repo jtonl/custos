@@ -553,7 +553,7 @@ func applyCD(cwd string, args []string) string {
 	}
 	if target == "" {
 		if home, err := os.UserHomeDir(); err == nil {
-			return home
+			return resolveCandidate(cwd, home)
 		}
 		return cwd
 	}

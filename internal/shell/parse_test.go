@@ -1,6 +1,8 @@
 package shell
 
 import (
+	"os"
+	"path/filepath"
 	"slices"
 	"testing"
 )
@@ -109,4 +111,25 @@ func TestAnalyzeBashAST(t *testing.T) {
 			t.Fatalf("expected credentials.json path candidate, got %+v", a.Commands[0].PathCandidates)
 		}
 	})
+}
+
+func TestAnalyzeBareCDResolvesHome(t *testing.T) {
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	home, link := filepath.Join(base, "real"), filepath.Join(base, "link")
+	if err := os.Mkdir(home, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(home, link); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", link)
+	for _, command := range []string{"cd && ls", "cd -- && ls", "cd ~ && ls"} {
+		a := Analyze(command, "/start")
+		if got := a.Commands[1].CWD; got != home {
+			t.Errorf("%s: got %q, want %q", command, got, home)
+		}
+	}
 }

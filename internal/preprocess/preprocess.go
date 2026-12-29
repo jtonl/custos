@@ -66,7 +66,11 @@ func Build(ctx context.Context, ev Event, cfg config.Config) Input {
 	if cwd == "" {
 		cwd, _ = os.Getwd()
 	}
+	// Canonical, like the command paths that policies compare with it.
 	home, _ := os.UserHomeDir()
+	if home != "" {
+		home = ResolvePath("", home)
+	}
 
 	in := Input{
 		HookEventName: ev.HookEventName,
