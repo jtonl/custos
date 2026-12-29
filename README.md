@@ -33,8 +33,10 @@ All built-in policies are data-driven via JSON configuration (`custos config ini
 
 | Rule ID | Policy | Default Action | What it enforces |
 |---|---|---|---|
-| `CUSTOS-CRED-001` | `credential_guard` | `deny` | Blocks reading, writing, searching, or referencing credential/secret files (`.env`, `credentials.json`, `*.pem`, `*.key`, `~/.aws/credentials`, `/.config/*/env`, `*.tfvars`, etc.) across all tools, while allowing `*.example`/`*.sample`/`*.pub` and `custos fingerprint`. |
+| `CUSTOS-CRED-001` | `credential_guard` | `deny` | Blocks tool calls that reach a credential or secret file (`.env`, `credentials.json`, `*.pem`, `*.key`, `~/.aws/credentials`, `/.config/*/env`, `*.tfvars`, etc.): as a file argument, through a glob, a literal variable, a nested shell, inline code or an MCP tool argument, or by reading a whole directory that holds one. Allows `*.example`/`*.sample`/`*.pub` and `custos fingerprint`. |
 | `CUSTOS-CRED-002` | `credential_guard` | `deny` | Blocks `source` / `.` in Bash on non-script env or credential files so shell syntax errors cannot echo secret values. |
+| `CUSTOS-CRED-003` | `credential_guard` | `deny` | Blocks commands that print secrets held outside files: the whole environment (`env`, `printenv`), a secret variable (`echo $GH_TOKEN`), and commands such as `gh auth token`. |
+| `CUSTOS-CRED-004` | `credential_guard` | `deny` | Blocks writes, command lines and commits that contain a secret in a known format (private keys, AWS, GitHub, Slack and API key formats). |
 | `CUSTOS-PATH-001` | `protected_paths` | `halt` | Blocks modifications, output redirects, and destructive ancestor operations (`rm -rf`) targeting system paths (`/etc/`, `/System/`, `~/.ssh/`), while allowing safe reads. |
 | `CUSTOS-LOCK-001` | `policy_lockdown` | `halt` | Total lockdown (no read, write, or shell access) on policy directories (`.custos/`, `.policy/`, `.git/hooks/`) and on the hold directory, and blocks agents from running `custos hold`. |
 | `CUSTOS-GIT-001` | `git_guard` | `halt` | Blocks direct `git commit`, `git merge`, and `git push` on protected branches (`main`, `master`) and explicit refspec pushes to protected branches. |
@@ -158,6 +160,7 @@ custos check --config .custos/config.json --policy-dir .custos/policies
 
 - [Architecture](docs/architecture.md)
 - [Policy Configuration & Authoring](docs/policies.md)
+- [Credential Guard](docs/credential-guard.md)
 - [Cross-Repository Egress Guard](docs/egress-guard.md)
 - [Holds](docs/holds.md), with an [agent skill](skills/custos-holds/SKILL.md) for agents that meet a hold or build a tool that places them
 - [Context & Polling Guard](docs/context-guard.md) (deprecated in favour of holds)

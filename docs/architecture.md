@@ -5,7 +5,7 @@
 ```text
 stdin JSON
   -> adapter.ParseEvent      (normalize Claude / Antigravity / generic payloads)
-  -> preprocess.Build        (canonicalize paths, parse Bash AST, gather git branch signal, load live holds)
+  -> preprocess.Build        (canonicalize paths, parse Bash AST, gather git branch signal, resolve credential facts, load live holds)
   -> engine.Evaluate         (embedded OPA Rego v1 evaluation across built-in + custom policies)
   -> adapter.RenderVerdict   (format verdict JSON and exit code)
 ```
