@@ -137,7 +137,7 @@ type credPass struct {
 	out      *Credential
 	known    map[string]struct{} // paths the plain-argument rule already tests
 	seen     map[string]struct{}
-	vars     map[string]string   // variables assigned a literal value earlier in the command line
+	vars     map[string]string   // variables assigned a known value earlier in the command line
 	assigned map[string]struct{} // every variable the command line assigns
 	helpers  *helperCheck
 	matcher  *credMatcher
@@ -150,10 +150,11 @@ func (p *credPass) commands(cmds []shell.Command, depth int) {
 			p.assigned[as.Name] = struct{}{}
 			// Only an assignment standing alone, or made by export and the like, reaches later commands.
 			if cmd.RawName == "" || isDeclaration(cmd.BaseName) {
-				if strings.ContainsAny(as.Value, "$`") {
+				value := p.substitute(as.Expanded)
+				if as.Computed || strings.ContainsAny(value, "$`") {
 					delete(p.vars, as.Name)
 				} else {
-					p.vars[as.Name] = as.Value
+					p.vars[as.Name] = value
 				}
 			}
 		}
@@ -206,7 +207,7 @@ func commandLabel(cmd shell.Command) string {
 	return "(shell)"
 }
 
-// substitute replaces references to variables that were assigned a literal value.
+// substitute replaces references to variables that were assigned a known value.
 func (p *credPass) substitute(arg string) string {
 	if len(p.vars) == 0 || !strings.Contains(arg, "$") {
 		return arg

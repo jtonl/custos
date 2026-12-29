@@ -61,6 +61,11 @@ type Command struct {
 type Assign struct {
 	Name  string `json:"name"`
 	Value string `json:"value"`
+	// Expanded is Value after the expansions that need nothing to run: quotes, tilde, $HOME, $TMPDIR
+	// and $PWD. References to other variables stay in it as ${NAME}. Set by AnalyzeWorker only.
+	Expanded string `json:"-"`
+	// Computed is true when the value depends on more than variables, such as $(...) or ${NAME:-x}.
+	Computed bool `json:"-"`
 }
 
 // Redirect describes a shell I/O redirection attached to a command.

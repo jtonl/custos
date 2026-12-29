@@ -24,7 +24,7 @@ With `resolve_shell` (default `true`) it also tests paths a shell command reache
 | Form | Example |
 |---|---|
 | Globs, expanded against the files present | `cat .en*`, `cat *` |
-| Variables assigned a literal value earlier in the same command line | `f=.env; cat "$f"` |
+| Variables assigned earlier in the same command line from literal text, `~`, `$HOME`, `$TMPDIR`, `$PWD` or another such variable | `f=.env; cat "$f"`, `d=$HOME; cat "$d/.aws/credentials"` |
 | Values attached to a flag or a key | `--data=@.env`, `-d @.env`, `-F f=@.env` |
 | Git objects | `git show HEAD:.env` |
 | Commands in a literal `sh -c` string or in a here-document given to a shell | `bash -c 'cat .env'` |
@@ -102,7 +102,7 @@ A list in your config replaces the default list. Run `custos config init` for th
 ## Limits
 
 - custos sees the tool call, not what a program does afterwards. A script, a test or a build target that reads a credential file is not seen. Use an OS sandbox with a deny-read list as the boundary.
-- A path computed at run time is not resolved: a variable that is not assigned a literal in the same command line, command substitution, and code that builds a path from parts.
+- A path computed at run time is not resolved: a variable that the same command line does not assign, or assigns from anything not listed above, command substitution, and code that builds a path from parts.
 - A variable is followed through the whole command line without regard to subshells and functions, so a rare command is denied although the shell would have used another value.
 - `echo '$GH_TOKEN'` in single quotes is denied although nothing is expanded.
 - `find … -exec cat {} +` and `find … | xargs cat` are not treated as directory reads.
