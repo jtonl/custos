@@ -60,6 +60,16 @@ const (
 	maxGlobMatches     = 128
 	maxRecursiveHits   = 3
 	maxCredentialDepth = 4
+
+	// maxVarBytes bounds a tracked variable's value and what substitution adds to one argument.
+	// Values are followed to find file names, and Linux refuses a path of more than 4096 bytes
+	// (PATH_MAX, less on macOS), so a longer value cannot name a file. Without a bound, `a=$a$a`
+	// repeated in a short command doubles the value each time.
+	maxVarBytes = 4096
+	// maxSubstitutedBytes bounds what substitution adds over the whole command line, so that many
+	// references to one long value stay cheap too: resolving 16 paths of the largest size takes a
+	// fraction of a second, and hundreds of references of ordinary length still fit.
+	maxSubstitutedBytes = 16 * maxVarBytes
 )
 
 var (
@@ -142,6 +152,9 @@ type credPass struct {
 	helpers  *helperCheck
 	matcher  *credMatcher
 	walked   int
+
+	substituted   int  // bytes substitute has added so far
+	substituteCut bool // maxSubstitutedBytes was reached and reported
 }
 
 func (p *credPass) commands(cmds []shell.Command, depth int) {
@@ -151,7 +164,7 @@ func (p *credPass) commands(cmds []shell.Command, depth int) {
 			// Only an assignment standing alone, or made by export and the like, reaches later commands.
 			if cmd.RawName == "" || isDeclaration(cmd.BaseName) {
 				value := p.substitute(as.Expanded)
-				if as.Computed || strings.ContainsAny(value, "$`") {
+				if as.Computed || len(value) > maxVarBytes || strings.ContainsAny(value, "$`") {
 					delete(p.vars, as.Name)
 				} else {
 					p.vars[as.Name] = value
@@ -207,17 +220,29 @@ func commandLabel(cmd shell.Command) string {
 	return "(shell)"
 }
 
-// substitute replaces references to variables that were assigned a known value.
+// substitute replaces references to variables that were assigned a known value. A reference whose
+// value would exceed maxVarBytes for this argument, or maxSubstitutedBytes for the command line,
+// is left as it is, like a reference to an unknown variable.
 func (p *credPass) substitute(arg string) string {
 	if len(p.vars) == 0 || !strings.Contains(arg, "$") {
 		return arg
 	}
+	added := 0
 	return varRef.ReplaceAllStringFunc(arg, func(m string) string {
-		name := strings.Trim(m, "${}")
-		if v, ok := p.vars[name]; ok {
-			return v
+		v, ok := p.vars[strings.Trim(m, "${}")]
+		if !ok || added+len(v) > maxVarBytes {
+			return m
 		}
-		return m
+		if p.substituted+len(v) > maxSubstitutedBytes {
+			if !p.substituteCut {
+				p.substituteCut = true
+				p.out.Unresolved = append(p.out.Unresolved, Unresolved{Command: "(shell)", Reason: "variable substitution stopped at the size limit"})
+			}
+			return m
+		}
+		added += len(v)
+		p.substituted += len(v)
+		return v
 	})
 }
 

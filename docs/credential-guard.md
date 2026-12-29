@@ -103,6 +103,7 @@ A list in your config replaces the default list. Run `custos config init` for th
 
 - custos sees the tool call, not what a program does afterwards. A script, a test or a build target that reads a credential file is not seen. Use an OS sandbox with a deny-read list as the boundary.
 - A path computed at run time is not resolved: a variable that the same command line does not assign, or assigns from anything not listed above, command substitution, and code that builds a path from parts.
+- A variable whose value is longer than 4096 bytes, the longest path Linux accepts, is not followed. Substitution stops after 64 KiB for one command line, which is reported as `CUSTOS-CRED-005`.
 - A variable is followed through the whole command line without regard to subshells and functions, so a rare command is denied although the shell would have used another value.
 - `echo '$GH_TOKEN'` in single quotes is denied although nothing is expanded.
 - `find … -exec cat {} +` and `find … | xargs cat` are not treated as directory reads.

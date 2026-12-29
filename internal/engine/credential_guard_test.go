@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jtonl/custos/internal/config"
 	"github.com/jtonl/custos/internal/preprocess"
@@ -240,6 +241,32 @@ func TestCredentialGuardExpansion(t *testing.T) {
 		v := eval(bash(`eval "$CMD"`))
 		if v.Action != "allow" || len(v.Warnings) == 0 || v.Warnings[0].RuleID != "CUSTOS-CRED-005" {
 			t.Fatalf("expected allow with a CUSTOS-CRED-005 warning, got %+v", v)
+		}
+	})
+
+	t.Run("variable values are bounded", func(t *testing.T) {
+		pad := func(n int) string { return strings.Repeat("./", (n-len(".env"))/2) + ".env" }
+		doubling := "a=" + strings.Repeat("x", 16) + "; " + strings.Repeat("a=$a$a; ", 40)
+		for _, c := range []struct {
+			name, cmd, rule string
+		}{
+			{"doubling before a credential file", doubling + "f=.env; cat \"$f\"", "CUSTOS-CRED-001"},
+			{"doubling before ls", doubling + "ls", ""},
+			{"doubling in an untaken branch", "if false; then " + doubling + "fi; ls", ""},
+			{"value at the bound", "f=" + pad(4096) + `; cat "$f"`, "CUSTOS-CRED-001"},
+			{"value over the bound", "f=" + pad(4098) + `; cat "$f"`, ""},
+			{"value over the bound clears an earlier one", "f=.env; f=" + pad(4098) + `; cat "$f"`, ""},
+			{"joined value at the bound", "d=" + strings.Repeat("./", 1024) + "; e=" + pad(2048) + `; f=$d$e; cat "$f"`, "CUSTOS-CRED-001"},
+			{"joined value over the bound", "d=" + strings.Repeat("./", 1024) + "; e=" + pad(2050) + `; f=.env; f=$d$e; cat "$f"`, ""},
+		} {
+			start := time.Now()
+			v := eval(bash(c.cmd))
+			if d := time.Since(start); d > time.Second {
+				t.Errorf("%s: took %s", c.name, d)
+			}
+			if c.rule == "" && v.Action != "allow" || c.rule != "" && (v.Action != "deny" || !slices.Contains(rules(v), c.rule)) {
+				t.Errorf("%s: want rule %q, got %s %v", c.name, c.rule, v.Action, rules(v))
+			}
 		}
 	})
 
