@@ -126,11 +126,11 @@ matches_prefix(p, pattern, home) if {
 }
 
 # True when `parent` is an ancestor directory of a protected path (catches `rm -rf <parent>`).
+# The filesystem root trims to "" and is an ancestor of every absolute path.
 is_ancestor_of(parent, pattern, home) if {
 	parent != ""
 	norm_parent := trim_right(normalize(parent), "/")
 	expanded := trim_right(normalize(expand_tilde(pattern, home)), "/")
 	startswith(expanded, "/")
-	norm_parent != ""
 	startswith(expanded, concat("", [norm_parent, "/"]))
 }

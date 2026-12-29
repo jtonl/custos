@@ -473,7 +473,7 @@ func TestWorkerGuardPush(t *testing.T) {
 		{"echo main | xargs git push origin", "allow"},
 		{"timeout 60 git push origin other", "allow"},
 		{"bash -c 'git push origin other'", "allow"},
-		{"git --git-dir=/srv/r/.git push origin feat/x", "allow"},
+		{"git --git-dir=/srv/r/.git push origin feat/x", "deny:CUSTOS-GIT-001"}, // no such repository, so no branch
 		{"git -c remote.origin.pushurl=https://example.com/o/r push origin feat/x", "allow"},
 		{"GIT_CONFIG_COUNT=1 git push origin feat/x", "allow"},
 		{"git remote add evil https://example.com/o/r", "allow"},

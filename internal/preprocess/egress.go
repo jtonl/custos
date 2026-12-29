@@ -25,6 +25,7 @@ type EgressTarget struct {
 // Egress holds repository-ownership and outgoing-payload context for egress_guard.
 type Egress struct {
 	FileInGitRepo     bool           `json:"file_in_git_repo,omitempty"`
+	FileRepoError     string         `json:"file_repo_error,omitempty"` // why the file's repository is unknown
 	FileRepoOwner     string         `json:"file_repo_owner,omitempty"`
 	FileRepoFull      string         `json:"file_repo_full,omitempty"`
 	FileIsOwnRepo     bool           `json:"file_is_own_repo,omitempty"`
@@ -45,14 +46,22 @@ func buildEgress(ctx context.Context, ev Event, resolvedFile string, sh *shell.A
 
 	// Layer 1: file write tools.
 	if resolvedFile != "" && (ev.ToolName == "Edit" || ev.ToolName == "Write" || ev.ToolName == "MultiEdit" || ev.ToolName == "NotebookEdit") {
-		dir := filepath.Dir(resolvedFile)
-		if root := gitRepoRoot(ctx, dir); root != "" {
-			e.FileInGitRepo = true
-			owner, repoFull := gitOriginRepo(ctx, root)
-			e.FileRepoOwner = owner
-			e.FileRepoFull = repoFull
-			e.FileIsOwnRepo = isOwnPrivateRepo(owner, repoFull, cfg)
+		root, err := findGitRepo(filepath.Dir(resolvedFile), false)
+		if err == nil && root == "" {
+			return e // not in a repository
 		}
+		if err == nil {
+			root, err = gitRepoRoot(ctx, root)
+		}
+		if err != nil {
+			e.FileRepoError = err.Error()
+			return e
+		}
+		e.FileInGitRepo = true
+		owner, repoFull := gitOriginRepo(ctx, root)
+		e.FileRepoOwner = owner
+		e.FileRepoFull = repoFull
+		e.FileIsOwnRepo = isOwnPrivateRepo(owner, repoFull, cfg)
 		return e
 	}
 
