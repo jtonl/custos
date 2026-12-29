@@ -36,7 +36,7 @@ type Command struct {
 	IsGit          bool       `json:"is_git"`
 	GitOp          string     `json:"git_op,omitempty"`
 	GitDir         string     `json:"git_dir,omitempty"`          // directory git runs in, honoring -C
-	GitDirComputed bool       `json:"git_dir_computed,omitempty"` // that directory depends on runtime expansion; Analyze only
+	GitDirComputed bool       `json:"git_dir_computed,omitempty"` // that directory is known only at run time; Analyze only
 	GitRepo        *GitRepo   `json:"git_repo,omitempty"`         // the repository it acts on, unless the signals describe it; Analyze only
 	GitFlags       []string   `json:"git_flags,omitempty"`
 	GitArgs        []string   `json:"git_args,omitempty"`
@@ -159,6 +159,21 @@ func Analyze(command, initialCWD string) Analysis {
 	var walkStmts func(stmts []*syntax.Stmt, cwd workDir) workDir
 	var walkNode func(node syntax.Node, cwd workDir)
 
+	// walkCond walks the condition of an if, while or until that starts in cwd. It returns the
+	// directory its body runs in when the condition holds, and the one everything else it leads to
+	// runs in: a cd in the condition may or may not have happened there.
+	walkCond := func(cond []*syntax.Stmt, cwd workDir) (body, rest workDir) {
+		end := walkStmts(cond, cwd)
+		if end.cds == cwd.cds {
+			return cwd, cwd
+		}
+		rest = workDir{path: cwd.path, computed: true, cds: end.cds, negatedCDs: end.negatedCDs}
+		if end.negatedCDs != cwd.negatedCDs {
+			return rest, rest
+		}
+		return end, rest
+	}
+
 	walkNode = func(node syntax.Node, cwd workDir) {
 		if node == nil {
 			return
@@ -193,6 +208,7 @@ func Analyze(command, initialCWD string) Analysis {
 			if stmt == nil {
 				continue
 			}
+			cds := cwd.cds
 			switch x := stmt.Cmd.(type) {
 			case *syntax.CallExpr:
 				if len(x.Args) > 0 {
@@ -249,14 +265,20 @@ func Analyze(command, initialCWD string) Analysis {
 			case *syntax.Block:
 				cwd = walkStmts(x.Stmts, cwd)
 			case *syntax.IfClause:
-				cwd = walkStmts(x.Cond, cwd)
-				_ = walkStmts(x.Then, cwd)
+				var body workDir
+				body, cwd = walkCond(x.Cond, cwd)
+				_ = walkStmts(x.Then, body)
 				if x.Else != nil {
-					_ = walkStmts([]*syntax.Stmt{{Cmd: x.Else}}, cwd)
+					// An else is an IfClause without a condition; an elif can cd in its own.
+					cwd = walkStmts([]*syntax.Stmt{{Cmd: x.Else}}, cwd)
 				}
 			case *syntax.WhileClause:
-				cwd = walkStmts(x.Cond, cwd)
-				_ = walkStmts(x.Do, cwd)
+				var body workDir
+				body, cwd = walkCond(x.Cond, cwd)
+				if x.Until {
+					body = cwd
+				}
+				_ = walkStmts(x.Do, body)
 			case *syntax.ForClause:
 				_ = walkStmts(x.Do, cwd)
 			case *syntax.CaseClause:
@@ -271,6 +293,9 @@ func Analyze(command, initialCWD string) Analysis {
 				if stmt.Cmd != nil {
 					walkNode(stmt.Cmd, cwd)
 				}
+			}
+			if stmt.Negated {
+				cwd.negatedCDs += cwd.cds - cds
 			}
 		}
 		return cwd
@@ -637,11 +662,14 @@ func gitWorkDir(args []*syntax.Word, cwd workDir) workDir {
 	return dir
 }
 
-// workDir is a working directory. When computed is set it depends on runtime expansion, and path is
-// only a rendering of it.
+// workDir is a working directory. When computed is set it depends on runtime expansion or on whether
+// a cd succeeds, and path is only a rendering of it.
 type workDir struct {
 	path     string
 	computed bool
+
+	cds        int // how many cd commands led here
+	negatedCDs int // how many of them ran in a statement negated with !
 }
 
 // value expands w in a shell that runs in d. A word that does not expand to exactly one known field
@@ -671,6 +699,12 @@ func (d workDir) enter(v word) workDir {
 
 // cd returns the working directory after cd runs in d with args.
 func (d workDir) cd(args []*syntax.Word) workDir {
+	to := d.cdTarget(args)
+	to.cds, to.negatedCDs = d.cds+1, d.negatedCDs
+	return to
+}
+
+func (d workDir) cdTarget(args []*syntax.Word) workDir {
 	options := true
 	for _, w := range args {
 		v := d.value(w)

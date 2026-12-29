@@ -417,6 +417,50 @@ func TestGitGuardComputedDirectory(t *testing.T) {
 	})
 }
 
+// TestConditionalCD covers a cd in a condition, which is certain only in the body it guards.
+func TestConditionalCD(t *testing.T) {
+	eng := newEngine(t)
+	onFeature, onMain := newRepo(t, "feat/x"), newRepo(t, "main")
+
+	const halted, denied, path = "halt:CUSTOS-GIT-001", "deny:CUSTOS-GIT-001", "halt:CUSTOS-PATH-001"
+	for _, tc := range []struct{ dir, command, want string }{
+		{onMain, "if cd " + onFeature + "; then git pull; else git commit -m x; fi", denied},
+		{onMain, "if cd /nonexistent; then :; fi; git commit -m x", denied},
+		{onMain, "until cd " + onFeature + "; do git commit -m x; done", denied},
+		{onMain, "if ! cd /nonexistent; then git commit -m x; fi", denied},
+		{onMain, "if cd " + onFeature + "; then git commit -m x; fi", "allow"},
+		{onMain, "if cd " + onFeature + "; then git commit -m x; fi; git push", denied},
+		{onMain, "if [ -d a ] && cd " + onFeature + "; then git commit -m x; fi", "allow"},
+		{onMain, "if [ -d a ] && cd " + onFeature + "; then :; fi; git merge y", denied},
+		{onMain, "if cd /nonexistent; then :; elif true; then git commit -m x; fi", denied},
+		{onMain, "if false; then :; elif cd " + onFeature + "; then git commit -m x; fi", "allow"},
+		{onMain, "if false; then :; elif cd " + onFeature + "; then :; else git commit -m x; fi", denied},
+		{onMain, "if false; then :; elif cd " + onFeature + "; then :; fi; git commit -m x", denied},
+		{onMain, "while cd " + onFeature + "; do git commit -m x; done", "allow"},
+		{onMain, "while cd " + onFeature + "; do git commit -m x; done; git commit -m x", denied},
+		{onMain, "if [ -d a ]; then :; fi; git commit -m x", halted},
+
+		{onFeature, "if cd " + onMain + "; then :; fi; git commit -m x", denied},
+		{onFeature, "if cd " + onMain + "; then :; else git commit -m x; fi", denied},
+		{onFeature, "if cd " + onMain + "; then git commit -m x; fi", halted},
+		{onFeature, "if cd " + onMain + " && cd " + onFeature + "; then :; fi; git commit -m x", denied},
+		{onFeature, "if cd " + onMain + "; then git status; fi; git status", "allow"},
+		{onFeature, "if [ -d a ]; then :; fi; git commit -m x", "allow"},
+
+		{onMain, "cd /etc && if cd /nonexistent; then :; fi; rm hosts", path},
+		{onMain, "cd /etc && if cd /nonexistent; then :; else rm hosts; fi", path},
+		{onMain, "if cd /etc; then rm hosts; fi", path},
+	} {
+		v := evaluate(t, eng, config.Default(), bashEvent(tc.dir, tc.command))
+		if got := describe(v); got != tc.want {
+			t.Errorf("%s: got %s, want %s", tc.command, got, tc.want)
+		}
+		if tc.want == denied && !strings.Contains(v.Decisions[0].Reason, "computed at run time") {
+			t.Errorf("%s: reason %q", tc.command, v.Decisions[0].Reason)
+		}
+	}
+}
+
 func TestGitGuardJudgesEveryCommand(t *testing.T) {
 	eng := newEngine(t)
 	plain, onMain := realTempDir(t), newRepo(t, "main")

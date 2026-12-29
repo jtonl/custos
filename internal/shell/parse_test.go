@@ -175,6 +175,36 @@ func TestAnalyzeGitDirectory(t *testing.T) {
 		{"cd /a && cd - && git commit", "", true},
 		{"if cd $W; then git commit; fi", "", true},
 
+		// A cd in a condition applies to the body that its success leads to, and is uncertain elsewhere.
+		{"if [ -d a ] && cd /a; then git commit; fi", "/a", false},
+		{"if ! [ -d a ] && cd /a; then git commit; fi", "/a", false},
+		{"if true; then :; elif cd /a; then git commit; fi", "/a", false},
+		{"if cd /b; then :; elif cd /a; then git commit; fi", "/a", false},
+		{"! cd /b; if cd /a; then git commit; fi", "/a", false},
+		{"if cd /a; then :; else git commit; fi", "", true},
+		{"if cd /a; then :; elif git commit; then :; fi", "", true},
+		{"if cd /a; then :; elif true; then git commit; fi", "", true},
+		{"if cd /a; then :; elif cd b; then git commit; fi", "", true},
+		{"if cd /a; then :; fi; git commit", "", true},
+		{"if cd /start; then :; fi; git commit", "", true},
+		{"if [ -d a ] && cd /a; then :; fi; git commit", "", true},
+		{"if true; then :; elif cd /a; then :; fi; git commit", "", true},
+		{"if ! cd /a; then git commit; fi", "", true},
+		{"if ! { cd /a; }; then git commit; fi", "", true},
+		{"if ! cd /a && true; then git commit; fi", "", true},
+		{"if if cd /a; then :; fi; then git commit; fi", "", true},
+		{"{ if cd /a; then :; fi; } && git commit", "", true},
+		{"while cd /a; do :; done; git commit", "", true},
+		{"while ! cd /a; do git commit; done", "", true},
+		{"until cd /a; do git commit; done", "", true},
+		{"until ! cd /a; do git commit; done", "", true},
+		{"until cd /a; do :; done; git commit", "", true},
+		{"if cd /a; then :; fi; cd b; git commit", "", true},
+		{"if cd /a; then :; fi; cd /b; git commit", "/b", false},
+		{"if true; then :; else :; fi; git commit", "/start", false},
+		{"while true; do :; done; git commit", "/start", false},
+		{"if (cd /a); then :; fi; git commit", "/start", false},
+
 		// A known directory after a computed one.
 		{"cd $W && cd /a && git commit", "/a", false},
 		{"cd $W && git -C /a commit", "/a", false},
@@ -214,6 +244,28 @@ func TestAnalyzeGitRepoInComputedDirectory(t *testing.T) {
 		a := Analyze(tc.command, "/start")
 		if got := a.Commands[len(a.Commands)-1].GitRepo; got == nil || *got != tc.want {
 			t.Errorf("%s: got %+v, want %+v", tc.command, got, tc.want)
+		}
+	}
+}
+
+// TestAnalyzePathsAfterConditionalCD checks that paths outside the guarded body resolve against the
+// directory before the statement.
+func TestAnalyzePathsAfterConditionalCD(t *testing.T) {
+	for _, tc := range []struct{ command, want string }{
+		{"if cd /a; then rm f; fi", "/a/f"},
+		{"while cd /a; do rm f; done", "/a/f"},
+		{"if cd /a; then :; else rm f; fi", "/start/f"},
+		{"if cd /a; then :; elif rm f; then :; fi", "/start/f"},
+		{"if cd /a; then :; elif cd b; then rm f; fi", "/start/b/f"},
+		{"if cd /a; then :; fi; rm f", "/start/f"},
+		{"if cd /a; then :; fi; echo x > f", "/start/f"},
+		{"if ! cd /a; then rm f; fi", "/start/f"},
+		{"until cd /a; do rm f; done", "/start/f"},
+		{"until cd /a; do :; done; rm f", "/start/f"},
+	} {
+		a := Analyze(tc.command, "/start")
+		if !slices.Contains(a.AllPaths, tc.want) || (tc.want != "/a/f" && slices.Contains(a.AllPaths, "/a/f")) {
+			t.Errorf("%s: got %v, want %s", tc.command, a.AllPaths, tc.want)
 		}
 	}
 }
