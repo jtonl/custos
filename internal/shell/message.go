@@ -134,8 +134,8 @@ func (w *messageWalk) copyState(st *shellState) *shellState {
 	return &shellState{dir: st.dir, vars: maps.Clone(st.vars)}
 }
 
-// unknown returns a new made-up name. It starts and ends with a letter, so it is neither the blank
-// start of a line nor the end of a word.
+// unknown returns a new made-up name. It starts and ends with a letter, so a pattern does not take it for
+// blank space, punctuation or the edge of a word.
 func (w *messageWalk) unknown() word {
 	w.made++
 	return word{s: "x" + strconv.Itoa(w.made) + "x"}
