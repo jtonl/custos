@@ -56,6 +56,7 @@ type Input struct {
 	Shell            *shell.Analysis `json:"shell,omitempty"`
 	Egress           Egress          `json:"egress"`
 	Credential       Credential      `json:"credential"`
+	Attribution      []Attribution   `json:"attribution,omitempty"`
 	Signals          Signals         `json:"signals"`
 	Holds            Holds           `json:"holds"`
 	Worker           *Worker         `json:"worker,omitempty"`
@@ -116,6 +117,7 @@ func Build(ctx context.Context, ev Event, cfg config.Config) Input {
 	}
 
 	in.Credential = buildCredential(ctx, ev, cwd, in.Shell, cfg.CredentialGuard)
+	in.Attribution = buildAttribution(ev, cwd, cfg.GitGuard)
 
 	if ev.HookEventName == "PreToolUse" {
 		in.Holds = buildHolds(ev, cwd, cfg.Holds, time.Now())

@@ -58,10 +58,7 @@ func buildWorker(ctx context.Context, ev Event, cwd string, cfg config.WorkerGua
 	}
 
 	if ev.ToolName == "Bash" {
-		// Codex passes the command's directory separately from the session's.
-		if dir, ok := ev.ToolInput["workdir"].(string); ok && dir != "" {
-			cwd = ResolvePath(cwd, dir)
-		}
+		cwd = commandDir(ev, cwd)
 		if cmd, ok := ev.ToolInput["command"].(string); ok {
 			analysis := shell.AnalyzeWorker(cmd, cwd)
 			w.Shell = &analysis
@@ -85,6 +82,15 @@ func buildWorker(ctx context.Context, ev Event, cwd string, cfg config.WorkerGua
 		}
 	}
 	return w
+}
+
+// commandDir returns the directory a shell command starts in. Codex passes it separately from the
+// session's.
+func commandDir(ev Event, cwd string) string {
+	if dir, ok := ev.ToolInput["workdir"].(string); ok && dir != "" {
+		return ResolvePath(cwd, dir)
+	}
+	return cwd
 }
 
 func canonicalRoot(raw string) (string, error) {
