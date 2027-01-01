@@ -150,3 +150,18 @@ deny contains decision if {
 		"reason": concat("", [cfg.transcript_commit_message, " (", arg, ")"]),
 	}
 }
+
+# Rule 4: Block attribution lines in commit messages and pull request texts. Preprocessing finds them
+# and passes on only where a line is and its kind.
+deny contains decision if {
+	cfg.enabled
+	cfg.block_attribution
+	input.hook_event_name == "PreToolUse"
+	input.tool_name == "Bash"
+	some hit in input.attribution
+	decision := {
+		"rule_id": "CUSTOS-GIT-004",
+		"severity": "HIGH",
+		"reason": sprintf("%s (%s, %s: %s line); remove the line and run the command again", [cfg.attribution_message, hit.command, hit.where, hit.kind]),
+	}
+}

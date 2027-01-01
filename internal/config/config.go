@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 )
 
@@ -125,7 +126,8 @@ type PolicyLockdownConfig struct {
 	Paths   []string `json:"paths"`
 }
 
-// GitGuardConfig controls branch protection, hook-bypass checks, and secret/transcript commit guards.
+// GitGuardConfig controls branch protection, hook-bypass checks, secret/transcript commit guards, and
+// attribution lines in commit messages and pull request texts.
 type GitGuardConfig struct {
 	Enabled                 bool     `json:"enabled"`
 	ProtectedBranches       []string `json:"protected_branches"`
@@ -135,6 +137,25 @@ type GitGuardConfig struct {
 	BlockTranscriptCommits  bool     `json:"block_transcript_commits"`
 	TranscriptPatterns      []string `json:"transcript_patterns"`
 	TranscriptCommitMessage string   `json:"transcript_commit_message"`
+
+	// BlockAttribution denies a commit message or pull request text with a line that matches one of
+	// AttributionPatterns: regular expressions, tested against each line without regard to case.
+	BlockAttribution    bool     `json:"block_attribution"`
+	AttributionPatterns []string `json:"attribution_patterns"`
+	AttributionMessage  string   `json:"attribution_message"`
+}
+
+// AttributionRegexps compiles AttributionPatterns.
+func (c GitGuardConfig) AttributionRegexps() ([]*regexp.Regexp, error) {
+	out := make([]*regexp.Regexp, 0, len(c.AttributionPatterns))
+	for i, p := range c.AttributionPatterns {
+		re, err := regexp.Compile("(?i)" + p)
+		if err != nil {
+			return nil, fmt.Errorf("git_guard.attribution_patterns[%d]: %w", i, err)
+		}
+		out = append(out, re)
+	}
+	return out, nil
 }
 
 // Default returns the built-in default configuration.
@@ -269,6 +290,13 @@ func Default() Config {
 				"*-local-command-*.txt",
 			},
 			TranscriptCommitMessage: "Staging or committing credential files or raw session transcripts is blocked by policy",
+
+			BlockAttribution: false,
+			AttributionPatterns: []string{
+				`^\s*co-authored-by:`,
+				`^[^\pL\pN]*generated\s+(?:with|by)\b.*[^\pL\pN](?:claude|codex|chatgpt|copilot|gemini|antigravity|cursor)(?:[^\pL\pN]|$)`,
+			},
+			AttributionMessage: "Attribution lines are not permitted in commit messages and pull request texts",
 		},
 		EgressGuard: EgressGuardConfig{
 			Enabled:         false,
@@ -351,6 +379,9 @@ func Load(path string) (Config, error) {
 		return Config{}, fmt.Errorf("read config %q: %w", path, err)
 	}
 	if err := json.Unmarshal(data, &cfg); err != nil {
+		return Config{}, fmt.Errorf("parse config %q: %w", path, err)
+	}
+	if _, err := cfg.GitGuard.AttributionRegexps(); err != nil {
 		return Config{}, fmt.Errorf("parse config %q: %w", path, err)
 	}
 	cfg.Holds.Dir = resolveHoldsDir(cfg.Holds.Dir, path)

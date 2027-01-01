@@ -551,6 +551,9 @@ func unwrapWorker(argv []word, cmd *Command) (rest []word, repl string) {
 	return argv, repl
 }
 
+// scriptOnStdin is the reason shellScript gives for a shell that reads its script from standard input.
+const scriptOnStdin = "shell reads its script from stdin"
+
 var shells = map[string]bool{"sh": true, "bash": true, "dash": true, "zsh": true, "ksh": true, "ash": true}
 
 // shellScript inspects the arguments of a shell. It returns the literal `-c` script to follow, or
@@ -588,7 +591,7 @@ func shellScript(args []word, viaXargs bool, repl string) (script string, run bo
 	case len(operands) == 0 && isC && !viaXargs:
 		return "", false, "" // a usage error in the shell itself
 	case len(operands) == 0:
-		return "", false, "shell reads its script from stdin"
+		return "", false, scriptOnStdin
 	case !isC:
 		return "", false, ""
 	case !operands[0].lit || (repl != "" && operands[0].s == repl):
