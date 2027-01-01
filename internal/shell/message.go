@@ -547,6 +547,19 @@ func (w *messageWalk) call(x *syntax.CallExpr, st *shellState, stdin word) word 
 	}
 	name, args := filepath.Base(argv[0].s), argv[1:]
 
+	if shells[name] {
+		script, run, dynamic := shellScript(args, cmd.ViaXargs, "")
+		if dynamic == scriptOnStdin && stdin.lit {
+			script, run = stdin.s, true
+		}
+		if run && w.depth < maxScriptDepth {
+			w.depth++
+			out := w.script(script, dir, w.unknown())
+			w.depth--
+			return out
+		}
+	}
+
 	label := name
 	if name == "git" {
 		var opts []option
@@ -582,17 +595,6 @@ func (w *messageWalk) call(x *syntax.CallExpr, st *shellState, stdin word) word 
 				verb = "create"
 			}
 			w.message("gh pr "+verb, args, dir, stdin)
-		}
-	case shells[name]:
-		script, run, dynamic := shellScript(args, cmd.ViaXargs, "")
-		if dynamic == scriptOnStdin && stdin.lit {
-			script, run = stdin.s, true
-		}
-		if run && w.depth < maxScriptDepth {
-			w.depth++
-			out := w.script(script, dir, w.unknown())
-			w.depth--
-			return out
 		}
 	default:
 		return w.builtin(name, args, st, dir, stdin)

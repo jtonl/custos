@@ -104,6 +104,7 @@ func TestMessages(t *testing.T) {
 		// Nested shells, wrappers and compound commands.
 		{`bash -c "git commit -m x"`, []string{"git commit/message=x"}},
 		{"bash <<'EOF'\ngit commit -m x\nEOF\n", []string{"git commit/message=x"}},
+		{`cd sub; sh -c 'git commit -F msg.txt'`, []string{"git commit/msg.txt=nested\n"}},
 		{`timeout 5 env A=b git commit -m x`, []string{"git commit/message=x"}},
 		{`out=$(git commit -m x 2>&1); echo "$out"`, []string{"git commit/message=x"}},
 		{`if git commit -m x; then gh pr create -b y; else gh pr create -b z; fi`, []string{"git commit/message=x", "gh pr create/body=y", "gh pr create/body=z"}},
